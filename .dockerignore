@@ -1,0 +1,13 @@
+node_modules
+dist
+coverage
+data
+target
+contracts
+test
+.git
+.github
+.env
+.env.*
+*.key
+*.pem
