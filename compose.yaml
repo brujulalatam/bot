@@ -1,0 +1,25 @@
+# The bot on the VPS. It has no port: it long-polls the backend api over the shared `brujula`
+# network (created by the backend's compose project) and talks to GitHub, Anthropic and Stellar.
+name: brujula-bot
+
+services:
+  bot:
+    build: .
+    restart: unless-stopped
+    env_file: .env
+    environment:
+      BACKEND_URL: http://brujula-api:5050
+    volumes:
+      # Pure cache (code graph symbols by blob SHA); safe to wipe.
+      - cache:/app/data
+    stop_grace_period: 2m
+    networks:
+      - brujula
+
+volumes:
+  cache:
+    name: brujula_bot_cache
+
+networks:
+  brujula:
+    external: true
