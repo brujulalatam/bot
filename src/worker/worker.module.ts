@@ -1,0 +1,57 @@
+import { join } from 'node:path';
+import { Module } from '@nestjs/common';
+import type { AppDeps } from '@/app/deps';
+import { APP_DEPS, BOT_ENV, GITHUB_APP, LEDGER, LOGGER } from '@/app/tokens';
+import { BackendModule } from '@/backend/backend.module';
+import { BackendJobEnqueuer, BackendProjectStore, BackendPullStatusStore, BackendThrottleStore } from '@/backend/stores';
+import type { ServerEnv } from '@/config/env';
+import type { Logger } from '@/core/logger';
+import { GitHubModule } from '@/github/github.module';
+import type { ConnectedGitHubApp } from '@/github/github-app';
+import { SymbolCache } from '@/graph/cache';
+import { LedgerModule } from '@/ledger/ledger.module';
+import type { StateLedger } from '@/ledger/types';
+import { LLM_CLIENT, type LlmClient } from '@/llm/client';
+import { LlmModule } from '@/llm/llm.module';
+import { ModelRouter } from '@/routing/model-router';
+import { WorkerService } from '@/worker/worker.service';
+
+/** Wires the jobs' dependencies (`AppDeps`) and runs the job loop. */
+@Module({
+  imports: [BackendModule, GitHubModule, LedgerModule, LlmModule],
+  providers: [
+    {
+      provide: APP_DEPS,
+      inject: [BOT_ENV, LOGGER, GITHUB_APP, LEDGER, LLM_CLIENT, ModelRouter, BackendJobEnqueuer, BackendProjectStore, BackendThrottleStore, BackendPullStatusStore],
+      useFactory: (
+        env: ServerEnv,
+        logger: Logger,
+        github: ConnectedGitHubApp,
+        ledger: StateLedger | null,
+        llm: LlmClient,
+        router: ModelRouter,
+        jobs: BackendJobEnqueuer,
+        projects: BackendProjectStore,
+        throttles: BackendThrottleStore,
+        pulls: BackendPullStatusStore,
+      ): AppDeps => ({
+        llm,
+        router,
+        ledger,
+        logger,
+        jobs,
+        projects,
+        throttles,
+        pulls,
+        appSlug: github.slug,
+        botLogin: `${github.slug}[bot]`,
+        mention: `@${github.slug}`,
+        mentionNames: [...new Set([github.slug, 'lyzard'])],
+        stateSecret: env.stateSecret,
+        symbols: new SymbolCache(join(env.LYZARD_DATA_DIR, 'graph')),
+      }),
+    },
+    WorkerService,
+  ],
+})
+export class WorkerModule {}
