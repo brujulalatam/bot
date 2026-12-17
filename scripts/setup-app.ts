@@ -18,7 +18,7 @@ const { values } = parseArgs({
     'api-url': { type: 'string', default: 'https://api.agentbrujula.com' },
     org: { type: 'string' },
     name: { type: 'string', default: 'Lyzard' },
-    homepage: { type: 'string', default: 'https://github.com' },
+    homepage: { type: 'string', default: 'https://agentbrujula.com/lyzard' },
     port: { type: 'string', default: '3999' },
     public: { type: 'boolean', default: false },
   },
@@ -38,7 +38,7 @@ const state = randomBytes(16).toString('hex');
 const manifest = {
   name: values.name,
   url: values.homepage,
-  description: 'AI code reviews, CI failure analysis and one-click fixes, powered by Claude.',
+  description: 'AI code reviews, CI failure analysis and one-click fixes.',
   hook_attributes: { url: webhookUrl, active: true },
   redirect_url: `http://localhost:${port}/callback`,
   callback_urls: [callbackUrl],
