@@ -1,0 +1,393 @@
+import type { AnchorInfo } from '@/dashboard/render';
+import type { RouteAdjustment, RouteReason } from '@/routing/router';
+
+/** An on-chain id (transaction hash, contract address) as code, linked to the explorer when possible. */
+const explorerLink = (id: string, url: string | null | undefined): string => (url ? `[\`${id}\`](${url})` : `\`${id}\``);
+
+export type Language = 'en' | 'es';
+
+export const LANGUAGE_NAMES: Record<Language, string> = {
+  en: 'English',
+  es: 'Spanish (Rioplatense, addressing the reader with "vos")',
+};
+
+export type Severity = 'critical' | 'major' | 'minor' | 'nit';
+export type Verdict = 'approve' | 'comment' | 'request_changes';
+export type CiCategory = 'code' | 'flaky' | 'infrastructure';
+export type CheckStatus = 'pass' | 'fail' | 'not_applicable';
+
+/** What the dashboard footer says about a review. It never names the model: only tokens and cost. */
+export interface FooterInfo {
+  sha: string;
+  /** How the model was picked, already translated; null when it was not routed. */
+  route: string | null;
+  input: string;
+  /** Input tokens read from the prompt cache, formatted; null when none. */
+  cached: string | null;
+  output: string;
+  costUsd: number;
+}
+
+export interface Messages {
+  title: string;
+  reviewing: string;
+  paused: string;
+  configError: (detail: string) => string;
+  reviewFailed: (detail: string) => string;
+  ciFailed: (detail: string) => string;
+  nothingToReview: string;
+  incrementalNote: (files: number, shortSha: string) => string;
+  carriedForwardNote: (shortSha: string) => string;
+  severity: Record<Severity, string>;
+  verdict: Record<Verdict, string>;
+  ciCategory: Record<CiCategory, string>;
+  checkStatus: Record<CheckStatus, string>;
+  sections: { ci: string; review: string; checks: string; tips: string };
+  findingsCount: (count: number) => string;
+  resolvedCount: (count: number) => string;
+  noFindings: string;
+  checksCount: (passed: number, failed: number) => string;
+  ciCount: (failures: number, codeIssues: number) => string;
+  ciOutdated: string;
+  rootCause: string;
+  evidence: string;
+  suggestedFix: string;
+  showFix: string;
+  lines: (start: number, end: number) => string;
+  actionApplyFix: string;
+  actionApplyAll: (count: number) => string;
+  actionApplyCiFix: string;
+  actionRerun: string;
+  actionRunning: string;
+  actionDone: (shortSha: string) => string;
+  actionRerunDone: string;
+  actionFailed: (reason: string) => string;
+  appliedFinding: (shortSha: string) => string;
+  checkHeader: { name: string; result: string; details: string };
+  footer: (info: FooterInfo) => string;
+  routeReason: Record<RouteReason, string>;
+  routeAdjustment: Record<RouteAdjustment, string>;
+  anchored: (anchor: AnchorInfo) => string;
+  stateReset: string;
+  tips: (mention: string) => string[];
+  summaryHeading: string;
+  walkthrough: string;
+  fileColumn: string;
+  changeColumn: string;
+  checkRunTitle: { blocked: (count: number) => string; passed: string; skipped: string; failed: string };
+  /** The "Review again" button on the check run page (label ≤ 20, description ≤ 40 characters). */
+  checkRunAction: { label: string; description: string };
+  actionReviewAgain: string;
+  replies: {
+    paused: string;
+    resumed: string;
+    reviewQueued: string;
+    ciQueued: string;
+    noCiFailures: string;
+    committed: (shortSha: string, url: string) => string;
+    commitFailed: (reason: string) => string;
+    cannotCommitFork: string;
+    cannotCommitPermission: string;
+    needsWriteAccess: string;
+    error: (detail: string) => string;
+  };
+  /** Comments from automatic merges (`merge.auto`). */
+  autoMerge: {
+    merged: (shortSha: string, deletedBranch: string | null) => string;
+    notMerged: (reason: string) => string;
+    reasons: { dirty: string; blocked: string; behind: string; refused: (detail: string) => string };
+  };
+}
+
+/** A branch name as inline code (backticks cannot be escaped inside it). */
+const branchCode = (branch: string): string => `\`${branch.replace(/`/g, '')}\``;
+
+/** Estimated cost, e.g. "≈ $0.04" / "≈ US$ 0,04". */
+export function formatUsd(usd: number, language: Language): string {
+  if (usd < 0.005) return language === 'es' ? '< US$ 0,01' : '< $0.01';
+  const value = usd.toFixed(2);
+  return language === 'es' ? `≈ US$ ${value.replace('.', ',')}` : `≈ $${value}`;
+}
+
+const en: Messages = {
+  title: '🦎 Lyzard',
+  reviewing: '⏳ Reviewing the latest changes…',
+  paused: '⏸️ Automatic reviews are paused on this pull request.',
+  configError: (detail) => `⚠️ \`.lyzard.yml\` is invalid, using defaults: ${detail}`,
+  reviewFailed: (detail) => `⚠️ The review could not finish: ${detail}`,
+  ciFailed: (detail) => `⚠️ The CI analysis could not finish: ${detail}`,
+  nothingToReview: 'Nothing to review: every changed file is ignored or binary.',
+  incrementalNote: (files, sha) =>
+    `Incremental review: ${files} ${files === 1 ? 'file' : 'files'} changed since ${sha}; findings on the other files carry over.`,
+  carriedForwardNote: (sha) => `No file of this pull request changed since the review of ${sha}; its findings carry over.`,
+  severity: { critical: '🔴 Critical', major: '🟠 Major', minor: '🟡 Minor', nit: '⚪ Nit' },
+  verdict: {
+    approve: '🟢 Looks good',
+    comment: '🟡 Worth a look',
+    request_changes: '🔴 Changes requested',
+  },
+  ciCategory: { code: '🔧 Code issue', flaky: '🎲 Flaky', infrastructure: '🏗️ Infrastructure' },
+  checkStatus: { pass: '✅ Pass', fail: '❌ Fail', not_applicable: '➖ N/A' },
+  sections: {
+    ci: '🧪 CI failure analysis',
+    review: '🔍 Code review',
+    checks: '✅ Checks & automations',
+    tips: '💡 Tips & options',
+  },
+  findingsCount: (count) => (count === 1 ? '1 finding' : `${count} findings`),
+  resolvedCount: (count) => `${count} resolved since the last review`,
+  noFindings: 'No issues found in this change.',
+  checksCount: (passed, failed) => `${passed} passed · ${failed} failed`,
+  ciCount: (failures, codeIssues) =>
+    `${failures} ${failures === 1 ? 'failure' : 'failures'} · ${codeIssues} caused by the code`,
+  ciOutdated: 'This analysis is for an older commit.',
+  rootCause: 'Root cause',
+  evidence: 'Evidence',
+  suggestedFix: 'Suggested fix',
+  showFix: 'Show the suggested fix',
+  lines: (start, end) => (start === end ? `line ${start}` : `lines ${start}–${end}`),
+  actionApplyFix: 'Apply this fix',
+  actionApplyAll: (count) => `Apply all ${count} suggested fixes in one commit`,
+  actionApplyCiFix: 'Apply this CI fix',
+  actionRerun: 'Re-run the failed jobs',
+  actionRunning: '⏳ Working on it…',
+  actionDone: (sha) => `✅ Applied in ${sha}`,
+  actionRerunDone: '✅ Re-run requested',
+  actionFailed: (reason) => `⚠️ Could not apply: ${reason}`,
+  appliedFinding: (sha) => `✅ Fixed in ${sha}`,
+  checkHeader: { name: 'Check', result: 'Result', details: 'Details' },
+  footer: ({ sha, route, input, cached, output, costUsd }) =>
+    `Reviewed ${sha}${route ? ` (${route})` : ''} · ${input} input${cached ? ` (${cached} cached)` : ''} / ${output} output tokens · ${formatUsd(costUsd, 'en')}`,
+  routeReason: {
+    pinned: 'model set by the operator',
+    'repo-config': 'set in .lyzard.yml',
+    'docs-only': 'auto: docs or config only',
+    'small-change': 'auto: small change',
+    'standard-change': 'auto: regular change',
+    'large-change': 'auto: large change',
+    'sensitive-change': 'auto: touches sensitive code',
+    'ci-analysis': 'auto: CI analysis',
+    'ci-fix': 'auto: CI fix',
+    'ci-large': 'auto: many CI failures',
+    'chat-question': 'auto: question',
+    'chat-question-large': 'auto: question on a large diff',
+    'chat-change': 'auto: change request',
+    'chat-change-sensitive': 'auto: change to sensitive code',
+    'project-small': 'auto: small project',
+    'project-review': 'auto: large or sensitive project',
+    'project-part': 'auto: one part of the project',
+    'project-part-sensitive': 'auto: sensitive part of the project',
+    'project-synthesis': 'auto: final report',
+  },
+  routeAdjustment: {
+    learned: 'raised after earlier retries',
+    budget: 'lowered, daily budget almost used',
+    capped: 'capped by routing.max_tier',
+    escalated: 'escalated after a failed check',
+  },
+  anchored: ({ network, seq, txHash, txUrl, contractId, contractUrl }) =>
+    [
+      `🔗 State #${seq} recorded on Stellar ${network}`,
+      txHash ? `Transaction: ${explorerLink(txHash, txUrl)}` : '',
+      contractId ? `Contract: ${explorerLink(contractId, contractUrl)}` : '',
+    ]
+      .filter(Boolean)
+      .join('<br>'),
+  stateReset:
+    '⚠️ The saved state of this dashboard did not match its on-chain record (it was edited, replayed or copied), so Lyzard discarded it and started over.',
+  tips: (mention) => [
+    `Ask anything or request a change: \`${mention} why is this lock needed?\`, \`${mention} rename this function\`. Requests for changes are pushed as a new commit.`,
+    `\`${mention} review\` reviews the latest commit again. From the web: tick "Review this pull request again" above, add the \`lyzard-review\` label, or press "Review again" on the Lyzard check.`,
+    `\`${mention} fix ci\` analyzes the failing CI and pushes a fix when the cause is in the code.`,
+    `\`${mention} pause\` / \`${mention} resume\` stops or restarts automatic reviews on this pull request.`,
+    'Tick a checkbox above to apply a suggested fix. Add the `lyzard-skip` label to skip a pull request.',
+    'Configure Lyzard with a `.lyzard.yml` file and review rules in `.lyzard/rules/*.md`.',
+  ],
+  summaryHeading: '🦎 Summary by Lyzard',
+  walkthrough: 'Walkthrough',
+  fileColumn: 'File',
+  changeColumn: 'Change',
+  checkRunTitle: {
+    blocked: (count) => `${count} blocking ${count === 1 ? 'issue' : 'issues'} found`,
+    passed: 'No blocking issues',
+    skipped: 'Review skipped',
+    failed: 'Review could not finish',
+  },
+  checkRunAction: { label: 'Review again', description: 'Run a new Lyzard review of this commit' },
+  actionReviewAgain: '🔁 Review this pull request again',
+  replies: {
+    paused: '⏸️ Automatic reviews are paused on this pull request. Say `resume` to turn them back on.',
+    resumed: '▶️ Automatic reviews are back on for this pull request.',
+    reviewQueued: '🔍 On it: reviewing the latest commit.',
+    ciQueued: '🧪 On it: analyzing the failing CI.',
+    noCiFailures: 'There are no failing CI jobs on the latest commit.',
+    committed: (sha, url) => `Pushed [${sha}](${url}).`,
+    commitFailed: (reason) => `⚠️ I could not push the change: ${reason}`,
+    cannotCommitFork:
+      'This pull request comes from a fork, so I cannot push to its branch. Here is the change instead.',
+    cannotCommitPermission:
+      'Only collaborators with write access can ask me to push changes. Here is the change instead.',
+    needsWriteAccess: 'Only collaborators with write access can use this command.',
+    error: (detail) => `⚠️ Something went wrong: ${detail}`,
+  },
+  autoMerge: {
+    merged: (sha, branch) =>
+      `🦎 Merged automatically: the review of ${sha} holds nothing back and every check passed.` +
+      (branch ? ` Deleted the branch ${branchCode(branch)}.` : ''),
+    notMerged: (reason) => `🦎 Auto-merge is on, but I could not merge this pull request: ${reason}`,
+    reasons: {
+      dirty: 'it has conflicts with its base branch.',
+      blocked: 'branch protection rules (required reviews or checks) are not met yet.',
+      behind: 'its branch is behind the base branch and has to be updated first.',
+      refused: (detail) => `GitHub refused the merge (${detail}).`,
+    },
+  },
+};
+
+const es: Messages = {
+  title: '🦎 Lyzard',
+  reviewing: '⏳ Revisando los últimos cambios…',
+  paused: '⏸️ Las revisiones automáticas están pausadas en este pull request.',
+  configError: (detail) => `⚠️ \`.lyzard.yml\` no es válido, uso la configuración por defecto: ${detail}`,
+  reviewFailed: (detail) => `⚠️ La revisión no pudo terminar: ${detail}`,
+  ciFailed: (detail) => `⚠️ El análisis de CI no pudo terminar: ${detail}`,
+  nothingToReview: 'No hay nada para revisar: todos los archivos cambiados están ignorados o son binarios.',
+  incrementalNote: (files, sha) =>
+    `Revisión incremental: ${files === 1 ? '1 archivo cambió' : `${files} archivos cambiaron`} desde ${sha}; los hallazgos de los demás archivos se mantienen.`,
+  carriedForwardNote: (sha) => `Ningún archivo de este pull request cambió desde la revisión de ${sha}; sus hallazgos se mantienen.`,
+  severity: { critical: '🔴 Crítico', major: '🟠 Importante', minor: '🟡 Menor', nit: '⚪ Detalle' },
+  verdict: {
+    approve: '🟢 Se ve bien',
+    comment: '🟡 Vale la pena mirarlo',
+    request_changes: '🔴 Requiere cambios',
+  },
+  ciCategory: { code: '🔧 Problema de código', flaky: '🎲 Intermitente', infrastructure: '🏗️ Infraestructura' },
+  checkStatus: { pass: '✅ Pasa', fail: '❌ Falla', not_applicable: '➖ N/A' },
+  sections: {
+    ci: '🧪 Análisis de fallas de CI',
+    review: '🔍 Revisión de código',
+    checks: '✅ Chequeos y automatizaciones',
+    tips: '💡 Tips y opciones',
+  },
+  findingsCount: (count) => (count === 1 ? '1 hallazgo' : `${count} hallazgos`),
+  resolvedCount: (count) => `${count} resueltos desde la última revisión`,
+  noFindings: 'No encontré problemas en este cambio.',
+  checksCount: (passed, failed) => `${passed} pasan · ${failed} fallan`,
+  ciCount: (failures, codeIssues) =>
+    `${failures} ${failures === 1 ? 'falla' : 'fallas'} · ${codeIssues} causadas por el código`,
+  ciOutdated: 'Este análisis corresponde a un commit anterior.',
+  rootCause: 'Causa raíz',
+  evidence: 'Evidencia',
+  suggestedFix: 'Arreglo sugerido',
+  showFix: 'Ver el arreglo sugerido',
+  lines: (start, end) => (start === end ? `línea ${start}` : `líneas ${start}–${end}`),
+  actionApplyFix: 'Aplicar este arreglo',
+  actionApplyAll: (count) => `Aplicar los ${count} arreglos sugeridos en un solo commit`,
+  actionApplyCiFix: 'Aplicar este arreglo de CI',
+  actionRerun: 'Volver a correr los jobs fallidos',
+  actionRunning: '⏳ Trabajando en eso…',
+  actionDone: (sha) => `✅ Aplicado en ${sha}`,
+  actionRerunDone: '✅ Se pidió volver a correrlos',
+  actionFailed: (reason) => `⚠️ No se pudo aplicar: ${reason}`,
+  appliedFinding: (sha) => `✅ Arreglado en ${sha}`,
+  checkHeader: { name: 'Chequeo', result: 'Resultado', details: 'Detalle' },
+  footer: ({ sha, route, input, cached, output, costUsd }) =>
+    `Revisado ${sha}${route ? ` (${route})` : ''} · ${input} tokens de entrada${cached ? ` (${cached} desde caché)` : ''} / ${output} de salida · ${formatUsd(costUsd, 'es')}`,
+  routeReason: {
+    pinned: 'modelo fijado por el operador',
+    'repo-config': 'fijado en .lyzard.yml',
+    'docs-only': 'automático: solo docs o config',
+    'small-change': 'automático: cambio chico',
+    'standard-change': 'automático: cambio normal',
+    'large-change': 'automático: cambio grande',
+    'sensitive-change': 'automático: toca código sensible',
+    'ci-analysis': 'automático: análisis de CI',
+    'ci-fix': 'automático: arreglo de CI',
+    'ci-large': 'automático: muchas fallas de CI',
+    'chat-question': 'automático: pregunta',
+    'chat-question-large': 'automático: pregunta sobre un diff grande',
+    'chat-change': 'automático: pedido de cambio',
+    'chat-change-sensitive': 'automático: cambio en código sensible',
+    'project-small': 'automático: proyecto chico',
+    'project-review': 'automático: proyecto grande o sensible',
+    'project-part': 'automático: una parte del proyecto',
+    'project-part-sensitive': 'automático: parte sensible del proyecto',
+    'project-synthesis': 'automático: informe final',
+  },
+  routeAdjustment: {
+    learned: 'subido por reintentos anteriores',
+    budget: 'bajado, el presupuesto diario está por agotarse',
+    capped: 'limitado por routing.max_tier',
+    escalated: 'escalado tras un chequeo fallido',
+  },
+  anchored: ({ network, seq, txHash, txUrl, contractId, contractUrl }) =>
+    [
+      `🔗 Estado #${seq} registrado en Stellar ${network}`,
+      txHash ? `Transacción: ${explorerLink(txHash, txUrl)}` : '',
+      contractId ? `Contrato: ${explorerLink(contractId, contractUrl)}` : '',
+    ]
+      .filter(Boolean)
+      .join('<br>'),
+  stateReset:
+    '⚠️ El estado guardado de este panel no coincidía con su registro en la blockchain (lo editaron, lo reemplazaron por uno viejo o lo copiaron de otro PR), así que Lyzard lo descartó y empezó de cero.',
+  tips: (mention) => [
+    `Preguntá o pedí un cambio: \`${mention} ¿por qué hace falta este lock?\`, \`${mention} renombrá esta función\`. Los cambios se suben como un commit nuevo.`,
+    `\`${mention} review\` vuelve a revisar el último commit. Desde la web: marcá "Volver a revisar este pull request" arriba, agregá la etiqueta \`lyzard-review\` o tocá "Revisar de nuevo" en el check de Lyzard.`,
+    `\`${mention} fix ci\` analiza el CI que falla y sube un arreglo si la causa está en el código.`,
+    `\`${mention} pause\` / \`${mention} resume\` pausa o reactiva las revisiones automáticas en este pull request.`,
+    'Marcá una casilla de arriba para aplicar un arreglo. Agregá la etiqueta `lyzard-skip` para saltear un pull request.',
+    'Configurá Lyzard con un archivo `.lyzard.yml` y reglas de revisión en `.lyzard/rules/*.md`.',
+  ],
+  summaryHeading: '🦎 Resumen de Lyzard',
+  walkthrough: 'Recorrido',
+  fileColumn: 'Archivo',
+  changeColumn: 'Cambio',
+  checkRunTitle: {
+    blocked: (count) =>
+      `${count} ${count === 1 ? 'problema bloqueante encontrado' : 'problemas bloqueantes encontrados'}`,
+    passed: 'Sin problemas bloqueantes',
+    skipped: 'Revisión salteada',
+    failed: 'La revisión no pudo terminar',
+  },
+  checkRunAction: { label: 'Revisar de nuevo', description: 'Hacer una nueva revisión de este commit' },
+  actionReviewAgain: '🔁 Volver a revisar este pull request',
+  replies: {
+    paused: '⏸️ Pausé las revisiones automáticas en este pull request. Decí `resume` para reactivarlas.',
+    resumed: '▶️ Las revisiones automáticas volvieron a estar activas en este pull request.',
+    reviewQueued: '🔍 Dale: reviso el último commit.',
+    ciQueued: '🧪 Dale: analizo el CI que falla.',
+    noCiFailures: 'No hay jobs de CI fallando en el último commit.',
+    committed: (sha, url) => `Subí [${sha}](${url}).`,
+    commitFailed: (reason) => `⚠️ No pude subir el cambio: ${reason}`,
+    cannotCommitFork:
+      'Este pull request viene de un fork, así que no puedo subir commits a su rama. Te dejo el cambio acá.',
+    cannotCommitPermission:
+      'Solo colaboradores con permiso de escritura pueden pedirme que suba cambios. Te dejo el cambio acá.',
+    needsWriteAccess: 'Solo quienes tienen permiso de escritura en el repo pueden usar este comando.',
+    error: (detail) => `⚠️ Algo salió mal: ${detail}`,
+  },
+  autoMerge: {
+    merged: (sha, branch) =>
+      `🦎 Mergeado automáticamente: la revisión de ${sha} no deja nada pendiente y todos los checks pasaron.` +
+      (branch ? ` Borré la rama ${branchCode(branch)}.` : ''),
+    notMerged: (reason) => `🦎 El merge automático está activo, pero no pude mergear este pull request: ${reason}`,
+    reasons: {
+      dirty: 'tiene conflictos con su rama base.',
+      blocked: 'todavía no se cumplen las reglas de protección de la rama (reviews o checks obligatorios).',
+      behind: 'su rama está atrás de la rama base y primero hay que actualizarla.',
+      refused: (detail) => `GitHub rechazó el merge (${detail}).`,
+    },
+  },
+};
+
+const catalog: Record<Language, Messages> = { en, es };
+
+export function messagesFor(language: Language): Messages {
+  return catalog[language];
+}
+
+export const SEVERITY_RANK: Record<Severity, number> = { nit: 0, minor: 1, major: 2, critical: 3 };
+
+export function atLeast(severity: Severity, minimum: Severity): boolean {
+  return SEVERITY_RANK[severity] >= SEVERITY_RANK[minimum];
+}

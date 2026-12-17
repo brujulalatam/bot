@@ -1,0 +1,82 @@
+# Copy to `.lyzard.yml` in the default branch of a repository. Every key is optional.
+# Lyzard reads this file from the default branch only, so a pull request cannot change its own review.
+
+language: en # en | es — language of everything Lyzard writes
+
+review:
+  enabled: true
+  auto: true # review when a PR opens or gets new commits; false = only on "@lyzard review"
+  drafts: false
+  model: auto # auto | fast | balanced | deep — auto picks by size and risk of the change
+  effort: auto # auto | low | medium | high | xhigh | max (Claude effort: depth vs. cost)
+  min_severity: minor # critical | major | minor | nit
+  max_findings: 15
+  inline_comments: true # post the most important findings as inline comments
+  inline_min_severity: major
+  block_on: [critical] # these severities make the "Lyzard" check fail (mark it required to block merges)
+  ignore_paths: ["docs/**", "**/*.md"]
+  ignore_authors: ["dependabot[bot]", "renovate[bot]"]
+  branches: [] # base branch globs to review; empty = all
+  skip_label: lyzard-skip
+  max_context_chars: 400000 # diff + files sent to Claude per review (cost cap)
+  incremental: true # after a push, send only the files changed since the last review; the rest keep their findings
+  excerpts: true # show big changed files as the changed code + an outline of the rest, not whole
+
+graph: # map of the repository's code (definitions, imports, references), built without extra services
+  enabled: true # reviews also see the code outside the PR that uses what it changes; project reviews rank and group files by it
+  max_files: 3000 # most source files in the map
+
+summary:
+  enabled: true # add a summary + walkthrough section to the PR description
+
+ci:
+  enabled: true # explain failing CI jobs on the dashboard
+  model: auto
+  effort: auto
+  autofix: false # push fixes for code-caused CI failures without waiting for a checkbox
+  max_autofix_attempts: 2
+
+chat:
+  enabled: true
+  model: auto
+  effort: auto
+  allow: write # write = only collaborators with write access can talk to Lyzard; anyone = everybody
+
+routing:
+  max_tier: deep # fast | balanced | deep — the most expensive tier this repository may use, escalations included
+  sensitive_paths: ["src/billing/**"] # extra paths whose changes always get the deepest review
+
+project: # whole-project reviews, started from the web app
+  model: auto # auto | fast | balanced | deep
+  effort: auto
+  max_context_chars: 1200000 # how much of the branch Lyzard reads (50K–3M characters)
+  ignore_paths: ["fixtures/**"] # on top of review.ignore_paths and the built-in list
+
+merge:
+  auto: false # merge once the changes Lyzard asked for are made and every check passed, then delete the branch
+  method: merge # merge | squash | rebase
+  delete_branch: true
+  hold_on: [critical, major, minor, nit] # open findings of these severities keep the PR open (default: all)
+  hold_label: lyzard-hold # never merge PRs with this label automatically
+
+cleanup:
+  merged_branches: false # delete the branch of every merged PR (merged by Lyzard or by hand) and sweep old merged branches daily;
+  # never the default branch, protected branches, branches with commits after the merge or with another open PR
+
+dashboard:
+  reposition: true # move the dashboard to the bottom after a push when it got buried
+
+# Natural-language checks evaluated on every review ("Checks & automations").
+checks:
+  - name: Changelog
+    instructions: If the pull request changes public behavior, CHANGELOG.md must be updated.
+  - name: Migrations
+    instructions: Database migrations must be backwards compatible with the previous release.
+
+# Extra review guidelines. Longer rules can live in .lyzard/rules/*.md.
+rules: |
+  - Money amounts are integers in minor units, never floats.
+  - Every HTTP handler validates its input with zod.
+
+# Repository docs Claude reads as guidelines.
+context_files: [CLAUDE.md, AGENTS.md, CONTRIBUTING.md]

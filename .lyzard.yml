@@ -1,0 +1,6 @@
+# Lyzard reviews its own pull requests. Every option is in .lyzard.example.yml.
+merge:
+  auto: true # merge once the changes Lyzard asked for are made and every check passed, then delete the branch
+
+cleanup:
+  merged_branches: true # also delete branches of pull requests merged by hand, and sweep old merged ones daily
