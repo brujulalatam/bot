@@ -1,0 +1,12 @@
+node_modules/
+dist/
+coverage/
+data/
+target/
+contracts/**/test_snapshots/
+.env
+.env.*
+!.env.example
+*.key
+*.pem
+*.heartbeat

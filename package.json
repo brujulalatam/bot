@@ -1,0 +1,54 @@
+{
+  "name": "@brujula/bot",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Lyzard: the Agent Brújula GitHub App worker that reviews pull requests and whole projects",
+  "license": "Apache-2.0",
+  "type": "module",
+  "engines": {
+    "node": ">=22.12"
+  },
+  "scripts": {
+    "build": "tsc -p tsconfig.build.json && tsc-alias -p tsconfig.build.json",
+    "start": "node --enable-source-maps dist/main.js",
+    "dev": "tsx watch src/main.ts",
+    "healthcheck": "node dist/healthcheck.js",
+    "typecheck": "tsc -p tsconfig.json --noEmit",
+    "lint": "eslint .",
+    "test": "vitest run",
+    "check": "npm run typecheck && npm run lint && npm run test && npm run build",
+    "setup": "tsx scripts/setup-app.ts",
+    "review:local": "tsx scripts/review-local.ts",
+    "contract:build": "stellar contract build --optimize --manifest-path contracts/pr-state/Cargo.toml",
+    "contract:test": "cargo test --manifest-path contracts/pr-state/Cargo.toml",
+    "ledger:deploy": "tsx scripts/deploy-ledger.ts",
+    "ledger:check": "tsx scripts/ledger-check.ts"
+  },
+  "dependencies": {
+    "@anthropic-ai/sdk": "^1.21.0",
+    "@nestjs/common": "^12.7.2",
+    "@nestjs/core": "^12.7.2",
+    "@octokit/webhooks": "^14.4.0",
+    "@stellar/stellar-sdk": "^17.5.0",
+    "octokit": "^5.0.7",
+    "picomatch": "^4.0.7",
+    "pino": "^10.4.0",
+    "reflect-metadata": "^0.2.2",
+    "rxjs": "^7.8.2",
+    "yaml": "^2.9.1",
+    "zod": "^4.6.7"
+  },
+  "devDependencies": {
+    "@eslint/js": "^10.0.1",
+    "@swc/core": "^1.16.31",
+    "@types/node": "^26.6.12",
+    "@types/picomatch": "^4.0.3",
+    "eslint": "^10.17.0",
+    "tsc-alias": "^1.9.12",
+    "tsx": "^4.23.16",
+    "typescript": "^6.0.3",
+    "typescript-eslint": "^8.76.0",
+    "unplugin-swc": "^2.0.0",
+    "vitest": "^5.1.2"
+  }
+}
