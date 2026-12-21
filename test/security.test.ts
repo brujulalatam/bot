@@ -23,7 +23,7 @@ import { parseCodeScanningAlerts } from '@/security/github';
 import { type ToolCommand, type ToolOutput, ToolTimeoutError, ToolUnavailableError, runTool, scannerEnv } from '@/security/process';
 import { parseSarif, repositoryPath } from '@/security/sarif';
 import { type ScanFile, type ScanSource, changedLines, lineOf, rankHits, runSecurityScan, touchesChange } from '@/security/scan';
-import { disarmSuppressions, hiddenShellcheckDirectives, iacCopy, opengrepRuleId, scanCopy, parseActionlint, parseShellcheck, parseTruffleHog, repoRuleId, trivyMessage } from '@/security/tools';
+import { disarmSuppressions, hiddenShellcheckDirectives, iacCopy, opengrepRuleId, scanCopy, parseActionlint, parseShellcheck, parseTruffleHog, repoRuleId, secretSeverity, trivyMessage } from '@/security/tools';
 import type { DependencyAdvisory, ScanHit, SecurityScan } from '@/security/types';
 import { removeStaleWorkspaces, safeRelativePath } from '@/security/workspace';
 
@@ -189,6 +189,12 @@ describe('tool output parsers', () => {
     const hits = parseTruffleHog(`${line}\nnot json\n`, ROOT);
     expect(hits).toEqual([expect.objectContaining({ tool: 'trufflehog', rule: 'AWS', kind: 'secret', path: 'src/app.js', startLine: 9 })]);
     expect(JSON.stringify(hits)).not.toContain('RAW-VALUE');
+  });
+
+  it('scans lockfiles for secrets but reports their hits one step less severe', () => {
+    expect(secretSeverity('package-lock.json')).toBe('medium');
+    expect(secretSeverity('web/yarn.lock')).toBe('medium');
+    expect(secretSeverity('src/app.js')).toBe('high');
   });
 
   it('reads actionlint and flags untrusted input as high', () => {

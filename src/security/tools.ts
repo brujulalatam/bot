@@ -49,8 +49,12 @@ const INFRA_FILES = matcher([
   '**/Dockerfile.*',
   '**/Containerfile',
 ]);
-/** Lockfiles and manifests are dependency data, not code: the secret scanners skip them. */
-const NOT_FOR_SECRETS = matcher([
+/**
+ * Lockfiles are dependency data: their hashes and URLs make secret hits noisier, but a private registry
+ * URL can carry a token (`https://user:token@…`). So they are scanned like any other file and their
+ * secret hits are reported one step less severe.
+ */
+const LOCKFILES = matcher([
   '**/package-lock.json',
   '**/npm-shrinkwrap.json',
   '**/pnpm-lock.yaml',
@@ -64,6 +68,11 @@ const NOT_FOR_SECRETS = matcher([
   '**/composer.lock',
   '**/Gemfile.lock',
 ]);
+
+/** Severity of a possible secret found in `path`. */
+export function secretSeverity(path: string): ScanSeverity {
+  return LOCKFILES(path) ? 'medium' : 'high';
+}
 
 /**
  * A pull request must not be able to switch off the scan of its own changes. Its files are scanned
@@ -271,7 +280,7 @@ function capAt(severity: ScanSeverity, cap: ScanSeverity): ScanSeverity {
 const gitleaks: CodeScanner = {
   id: 'gitleaks',
   name: 'Gitleaks',
-  targets: (files) => files.filter((path) => !NOT_FOR_SECRETS(path)),
+  targets: (files) => files,
   async scan(context, targets) {
     const { workspace } = context;
     const report = outFile(workspace, 'gitleaks.sarif');
@@ -297,7 +306,7 @@ const gitleaks: CodeScanner = {
       message: () => '',
     })
       .filter((hit) => wanted.has(hit.path))
-      .map((hit) => ({ ...hit, message: `Possible ${hit.rule} secret` }));
+      .map((hit) => ({ ...hit, severity: secretSeverity(hit.path), message: `Possible ${hit.rule} secret` }));
     return { hits, results: hits.length };
   },
 };
@@ -342,7 +351,7 @@ export function parseTruffleHog(text: string, root: string): ScanHit[] {
 const trufflehog: CodeScanner = {
   id: 'trufflehog',
   name: 'TruffleHog',
-  targets: (files) => files.filter((path) => !NOT_FOR_SECRETS(path)),
+  targets: (files) => files,
   async scan(context, targets) {
     const { workspace } = context;
     // --no-verification: a found credential is never sent to its provider.
@@ -355,7 +364,9 @@ const trufflehog: CodeScanner = {
     });
     if (output.code !== 0 && output.stdout.trim() === '') requireOutput('trufflehog', '', output.stderr, output.code);
     const wanted = new Set(targets);
-    const hits = parseTruffleHog(output.stdout, workspace.head).filter((hit) => wanted.has(hit.path));
+    const hits = parseTruffleHog(output.stdout, workspace.head)
+      .filter((hit) => wanted.has(hit.path))
+      .map((hit) => ({ ...hit, severity: secretSeverity(hit.path) }));
     return { hits, results: hits.length };
   },
 };
