@@ -58,7 +58,7 @@ export async function fetchCodeScanningAlerts(octokit: Octokit, pr: PrRef): Prom
     const alerts = await octokit.paginate(octokit.rest.codeScanning.listAlertsForRepo, {
       owner: pr.owner,
       repo: pr.repo,
-      ref: `refs/pull/${pr.number}/head`,
+      ref: `refs/pull/${pr.number}/merge`,
       state: 'open',
       per_page: 100,
     });
