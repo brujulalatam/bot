@@ -181,7 +181,7 @@ function normalizeFix(
   const size = edits.reduce((total, edit) => total + edit.find.length + edit.replace.length, replacement.length);
   if (size > MAX_FIX_CHARS || edits.length > MAX_FIX_EDITS || !edits.every((edit) => safeEditPath(edit.path))) return null;
   const original = originalLines(context, path, startLine, endLine);
-  if (original === null || containsSecret(replacement)) return null;
+  if (original === null || containsSecret(replacement) || edits.some((edit) => containsSecret(edit.replace))) return null;
   if (original === replacement && edits.length === 0) return null;
   const files = new Map(context.contents);
   const current = files.get(path);
