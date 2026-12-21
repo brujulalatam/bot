@@ -1,14 +1,20 @@
 import { z } from 'zod';
 import { EditSchema, editablePath, restoreEdit, validateEdits } from '@/ci/engine';
-import { defuseTags, numberLines, promptAttribute } from '@/core/text';
+import { defuseTags, numberLines, promptAttribute, redactSecrets, truncate } from '@/core/text';
 import { type SearchReplaceEdit, applySearchReplace } from '@/diff/edits';
-import type { FixOutcome, FixProblem } from '@/fix/store';
+import type { FixOption, FixOutcome, FixProblem, PreparedChange } from '@/fix/store';
+import { unifiedDiff } from '@/fixes/workflow-hardening';
 import type { ContextDoc } from '@/github/repo-context';
 import { LANGUAGE_NAMES, type Language, SEVERITY_RANK } from '@/i18n/messages';
 import type { LlmClient, ModelChoice, Usage } from '@/llm/client';
-import { FIX_SYSTEM_PROMPT } from '@/llm/prompts';
+import { FIX_OPTIONS_SYSTEM_PROMPT, FIX_SYSTEM_PROMPT } from '@/llm/prompts';
 import { renderTree } from '@/project/collect';
 import { type ProjectFinding, docsSection } from '@/project/engine';
+
+const OptionSchema = z.object({
+  title: z.string().describe('A short imperative: what this option does.'),
+  detail: z.string().describe('One or two sentences: what it changes and what it costs or risks.'),
+});
 
 export const FixOutputSchema = z.object({
   fixes: z.array(
@@ -21,9 +27,19 @@ export const FixOutputSchema = z.object({
         .nullable()
         .describe('Only for a fixed finding without edits: the id of an earlier finding in this answer whose edits fix it too.'),
       note: z.string().describe('One or two sentences: what the fix changes, or why it is left to a person or is not a problem.'),
+      options: z
+        .array(OptionSchema)
+        .describe('Only with status human: two or three different ways to resolve it, for a person to pick one; empty otherwise.'),
     }),
   ),
 });
+
+/** Options for findings left to a person without asking for a fix: those in files CI or the build run. */
+export const FixOptionsOutputSchema = z.object({
+  findings: z.array(z.object({ finding_id: z.string(), options: z.array(OptionSchema) })),
+});
+
+export type FixOptionsOutput = z.infer<typeof FixOptionsOutputSchema>;
 
 export type FixOutput = z.infer<typeof FixOutputSchema>;
 
@@ -37,6 +53,10 @@ export const PART_MAX_FINDINGS = 10;
 const TREE_CHARS = 40_000;
 const MAX_EDITS_PER_FINDING = 15;
 const MAX_EDIT_CHARS_PER_FINDING = 30_000;
+/** What the backend keeps of an option and of a prepared change's diff. */
+const OPTION_TITLE_CHARS = 200;
+const OPTION_DETAIL_CHARS = 800;
+const CHANGE_DIFF_CHARS = 20_000;
 
 
 /** An outcome decided by the worker; `note` is filled in by the job. */
@@ -47,6 +67,111 @@ export interface PlannedOutcome {
   problem?: FixProblem;
   /** Markdown Lyzard wrote itself (not the model), shown after the note as it is: a diff to apply by hand. */
   detail?: string;
+  /** Only with `human`: ways to resolve it, for a person to pick one. */
+  options?: FixOption[];
+  /** Only with `human`: a change to files CI or the build run, for a person to read and apply. */
+  change?: PreparedChange;
+}
+
+/** At most three options with a title, each within what the backend keeps. */
+export function normalizeOptions(raw: ReadonlyArray<{ title: string; detail: string }> | undefined): FixOption[] {
+  const options: FixOption[] = [];
+  for (const item of raw ?? []) {
+    const title = truncate(item.title.replace(/\s+/g, ' ').trim(), OPTION_TITLE_CHARS);
+    if (!title) continue;
+    options.push({ title, detail: truncate(item.detail.replace(/\s+/g, ' ').trim(), OPTION_DETAIL_CHARS) });
+    if (options.length === 3) break;
+  }
+  return options;
+}
+
+const lf = (text: string): string => {
+  const unix = text.replace(/\r\n/g, '\n');
+  return unix.endsWith('\n') ? unix : `${unix}\n`;
+};
+
+/**
+ * The diff a person reads before applying a change: every file it touches, in path order, new files
+ * against /dev/null. Line endings and a missing final newline are not shown. Null when a file is too
+ * big to compare. The apply job builds it again from the edits and commits only when it matches.
+ */
+export function changeDiff(before: Map<string, string>, after: Map<string, string>): string | null {
+  const parts: string[] = [];
+  for (const path of [...after.keys()].sort()) {
+    const next = lf(after.get(path)!);
+    if (!before.has(path)) {
+      const lines = next.replace(/\n$/, '').split('\n');
+      parts.push([`--- /dev/null`, `+++ b/${path}`, `@@ -0,0 +1,${lines.length} @@`, ...lines.map((line) => `+${line}`)].join('\n'));
+      continue;
+    }
+    const previous = lf(before.get(path)!);
+    if (previous === next) continue;
+    const diff = unifiedDiff(path, previous, next, 3);
+    if (diff === null) return null;
+    parts.push(diff);
+  }
+  return parts.length > 0 ? parts.join('\n') : null;
+}
+
+/**
+ * Characters a diff cannot show as they are: carriage returns, other control characters but tab and
+ * newline, and invisible or bidirectional format characters. A change a person approves by reading it
+ * may not write them, or what they read would not be what is committed.
+ */
+const HIDDEN = /[\p{Cc}\p{Cf}\p{Co}\p{Cs}\p{Cn}\p{Zl}\p{Zp}\p{Default_Ignorable_Code_Point}\u2800]|(?! )\p{Zs}/u;
+
+/**
+ * By Unicode category, not a list: control, format, private-use, unassigned, separators but the space,
+ * default-ignorable (variation selectors, tag characters, Hangul fillers), and the blank braille pattern.
+ */
+function hasHiddenCharacters(text: string): boolean {
+  return HIDDEN.test(text.replace(/[\t\n]/g, ''));
+}
+
+/**
+ * The edits applied to `before` (the files they touch, at the branch head), checked like any fix: paths
+ * inside the repository, nothing shaped like a credential, every edit applying in order, and nothing
+ * the diff a person reads would hide (`hasHiddenCharacters`). Null if not.
+ */
+export function applyEdits(edits: SearchReplaceEdit[], before: Map<string, string>): Map<string, string> | null {
+  if (edits.some((edit) => edit.path.includes('\n') || [edit.path, edit.find, edit.replace].some(hasHiddenCharacters))) return null;
+  if (!validateEdits(edits, before, safeRepoPath)) return null;
+  const after = new Map(before);
+  for (const edit of edits) {
+    const applied = applySearchReplace(after.get(edit.path) ?? null, edit.find, edit.replace);
+    if (!applied.ok) return null;
+    after.set(edit.path, applied.content);
+  }
+  return after;
+}
+
+/**
+ * A change the model wrote to files CI or the build run on their own, kept for a person to read and
+ * apply instead of committed: only edits of files the request showed (or new files), that apply, and
+ * whose diff fits and quotes nothing redactSecrets would hide. Null otherwise.
+ */
+export function prepareChange(
+  edits: SearchReplaceEdit[],
+  files: Map<string, string>,
+  existing: Set<string>,
+  shown: Set<string>,
+  working: Map<string, string> = files,
+): PreparedChange | null {
+  // `files` holds the branch head (what the apply job reads); `working` also has the edits of earlier
+  // fixes of this run, which are not on the branch: a file they create cannot be created again.
+  const created = new Set<string>();
+  for (const edit of edits) {
+    if (edit.find === '') {
+      if (existing.has(edit.path) || files.has(edit.path) || working.has(edit.path) || created.has(edit.path)) return null;
+      created.add(edit.path);
+    } else if (!shown.has(edit.path) && !created.has(edit.path)) return null;
+  }
+  // Against the branch head, like the apply job: a change that needs an earlier fix of the run does not apply.
+  const before = new Map([...files].filter(([path]) => edits.some((edit) => edit.path === path)));
+  const after = applyEdits(edits, before);
+  const diff = after ? changeDiff(before, after) : null;
+  if (!diff || diff.length > CHANGE_DIFF_CHARS || redactSecrets(diff) !== diff) return null;
+  return { diff, edits: edits.map(({ path, find, replace }) => ({ path, find, replace })) };
 }
 
 export interface FixPart {
@@ -126,17 +251,23 @@ export interface FixPartInput {
   rules: ContextDoc[];
   docs: ContextDoc[];
   language: Language;
+  /** The option a person picked for the one finding of this request. */
+  chosen?: { findingId: string; title: string; detail: string } | null;
 }
 
-function findingBlock(finding: ProjectFinding): string {
+function findingBlock(finding: ProjectFinding, chosen?: FixPartInput['chosen']): string {
   const lines = finding.endLine > finding.startLine ? `${finding.startLine}-${finding.endLine}` : String(finding.startLine);
+  const pick = chosen && chosen.findingId === finding.id ? `<chosen_option>\n<title>${defuseTags(chosen.title)}</title>\n${defuseTags(chosen.detail)}\n</chosen_option>` : '';
   return [
     `<finding id="${promptAttribute(finding.id)}" severity="${finding.severity}" category="${finding.category}" path="${promptAttribute(finding.path)}" lines="${lines}">`,
     `<title>${defuseTags(finding.title)}</title>`,
     defuseTags(finding.explanation),
     `Recommendation: ${defuseTags(finding.recommendation)}`,
+    pick,
     '</finding>',
-  ].join('\n');
+  ]
+    .filter((line) => line !== '')
+    .join('\n');
 }
 
 /** Rules, docs and the tree lead (the same for every request of one fix, so the cache serves them). */
@@ -154,9 +285,10 @@ export function buildFixPrompt(input: FixPartInput): { context: string; prompt: 
     .map(([path, content]) => `<file path="${promptAttribute(path)}">\n${defuseTags(numberLines(content.replace(/\r\n/g, '\n')))}\n</file>`)
     .join('\n');
   const reviewed = input.reviewedSha && input.reviewedSha !== input.headSha ? ` The audit read commit ${input.reviewedSha.slice(0, 12)}; the branch has moved since.` : '';
+  const chosen = input.chosen ? ' A person picked how to resolve the finding with <chosen_option>: carry that option out.' : '';
   const prompt = [
-    `<task>\nFix these ${input.findings.length} finding(s) of the audit.${reviewed} Answer for every finding, in the order given.\nWrite all human-readable text in ${LANGUAGE_NAMES[input.language]}.\n</task>`,
-    `<findings>\n${input.findings.map(findingBlock).join('\n')}\n</findings>`,
+    `<task>\nFix these ${input.findings.length} finding(s) of the audit.${reviewed}${chosen} Answer for every finding, in the order given.\nWrite all human-readable text in ${LANGUAGE_NAMES[input.language]}.\n</task>`,
+    `<findings>\n${input.findings.map((finding) => findingBlock(finding, input.chosen)).join('\n')}\n</findings>`,
     files,
   ].join('\n\n');
   return { context, prompt };
@@ -297,7 +429,15 @@ export interface PartResult {
  * only files the request showed (or create a file that does not exist), stay out of `.github/` and
  * add nothing shaped like a credential. A finding whose edits fail gets no change at all.
  */
-export function normalizeFixPart(output: FixOutput, findings: ProjectFinding[], shown: Set<string>, existing: Set<string>, working: Map<string, string>): PartResult {
+export function normalizeFixPart(
+  output: FixOutput,
+  findings: ProjectFinding[],
+  shown: Set<string>,
+  existing: Set<string>,
+  working: Map<string, string>,
+  /** The shown files at the branch head, which prepared changes are built against. */
+  head: Map<string, string> = working,
+): PartResult {
   const files = new Map(working);
   const answers = new Map<string, FixOutput['fixes'][number]>();
   for (const answer of output.fixes) if (!answers.has(answer.finding_id)) answers.set(answer.finding_id, answer);
@@ -312,8 +452,13 @@ export function normalizeFixPart(output: FixOutput, findings: ProjectFinding[], 
       fail('no-answer');
       continue;
     }
-    if (answer.status === 'human' || answer.status === 'not_a_problem') {
-      outcomes.push({ findingId: finding.id, status: answer.status === 'human' ? 'human' : 'not-a-problem', note: answer.note.trim() });
+    if (answer.status === 'human') {
+      const options = normalizeOptions(answer.options);
+      outcomes.push({ findingId: finding.id, status: 'human', note: answer.note.trim(), ...(options.length > 0 ? { options } : {}) });
+      continue;
+    }
+    if (answer.status === 'not_a_problem') {
+      outcomes.push({ findingId: finding.id, status: 'not-a-problem', note: answer.note.trim() });
       continue;
     }
     const edits = answer.edits.map(restoreEdit);
@@ -332,7 +477,10 @@ export function normalizeFixPart(output: FixOutput, findings: ProjectFinding[], 
       continue;
     }
     if (edits.some((edit) => isCiPath(edit.path)) || changesPackageBehaviour(edits, files)) {
-      fail('ci-files', 'human');
+      // Never committed from the model: kept for a person to read and apply.
+      const change = prepareChange(edits, head, existing, shown, files);
+      if (change) outcomes.push({ findingId: finding.id, status: 'human', note: '', problem: 'prepared-change', change });
+      else fail('ci-files', 'human');
       continue;
     }
     // A new file never replaces one that exists (the worker may not have been able to read it).
@@ -361,6 +509,31 @@ export function normalizeFixPart(output: FixOutput, findings: ProjectFinding[], 
   return { outcomes, changes, working: files };
 }
 
+/**
+ * Options for findings left to a person without a fix (in files CI or the build run on their own):
+ * the model only proposes ways to resolve them, and writes nothing.
+ */
+export async function runOptionsPart(llm: LlmClient, input: FixPartInput, choice: ModelChoice): Promise<{ options: Map<string, FixOption[]>; usage: Usage }> {
+  const { context, prompt } = buildFixPrompt(input);
+  const { data, usage } = await llm.structured({
+    label: 'fix-options',
+    model: choice.model,
+    schema: FixOptionsOutputSchema,
+    system: FIX_OPTIONS_SYSTEM_PROMPT,
+    context,
+    prompt: prompt.replace(/^<task>\n[^\n]*/, `<task>\nPropose ways to resolve these ${input.findings.length} finding(s); do not change any file.`),
+    effort: choice.effort,
+  });
+  const wanted = new Set(input.findings.map((finding) => finding.id));
+  const options = new Map<string, FixOption[]>();
+  for (const item of data.findings) {
+    if (!wanted.has(item.finding_id) || options.has(item.finding_id)) continue;
+    const normalized = normalizeOptions(item.options);
+    if (normalized.length > 0) options.set(item.finding_id, normalized);
+  }
+  return { options, usage };
+}
+
 export interface FixPartRun extends PartResult {
   usage: Usage;
   /** Fixed findings whose edits were dropped: the router retries on a stronger model when there are any. */
@@ -373,6 +546,7 @@ export async function runFixPart(
   existing: Set<string>,
   working: Map<string, string>,
   choice: ModelChoice,
+  head: Map<string, string> = working,
 ): Promise<FixPartRun> {
   const { data, usage } = await llm.structured({
     label: 'fix',
@@ -382,7 +556,7 @@ export async function runFixPart(
     ...buildFixPrompt(input),
     effort: choice.effort,
   });
-  const result = normalizeFixPart(data, input.findings, new Set(input.files.keys()), existing, working);
+  const result = normalizeFixPart(data, input.findings, new Set(input.files.keys()), existing, working, head);
   const invalid = result.outcomes.filter((outcome) => outcome.problem === 'did-not-apply' || outcome.problem === 'no-answer').length;
   return { ...result, usage, invalid };
 }
