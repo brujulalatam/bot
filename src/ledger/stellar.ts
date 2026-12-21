@@ -29,6 +29,12 @@ const EXPLORER_NETWORK: Record<StellarNetwork, string> = { testnet: 'testnet', m
 /** Inclusion fee in stroops on top of the resource fee the simulation computes (0.0001 XLM). */
 const INCLUSION_FEE = '1000';
 const ATTEMPTS = 3;
+/** Writes of several workers can collide on the writer account's sequence number (txBAD_SEQ): they get more tries. */
+const WRITE_ATTEMPTS = 6;
+/** Time bound of a write transaction: past it, one that was not included never will be. */
+const TX_TIMEOUT_SECONDS = 60;
+/** Polls (one per second) that outlast the time bound, so NOT_FOUND means the transaction expired. */
+const POLL_ATTEMPTS = TX_TIMEOUT_SECONDS + 30;
 
 export interface StellarLedgerOptions {
   network: StellarNetwork;
@@ -41,14 +47,15 @@ export interface StellarLedgerOptions {
 
 const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
 
-async function withRetries<T>(label: string, logger: Logger, run: () => Promise<T>): Promise<T> {
+async function withRetries<T>(label: string, logger: Logger, run: () => Promise<T>, attempts = ATTEMPTS): Promise<T> {
   for (let attempt = 1; ; attempt += 1) {
     try {
       return await run();
     } catch (error) {
-      if (attempt >= ATTEMPTS || error instanceof ContractRejection) throw error;
+      if (attempt >= attempts || error instanceof ContractRejection) throw error;
       logger.warn({ err: error, attempt }, `stellar ${label} failed, retrying`);
-      await sleep(1000 * 2 ** attempt);
+      // Jitter, so writers that collided on a sequence number do not collide again.
+      await sleep(1000 * Math.min(2 ** attempt, 16) * (0.5 + Math.random()));
     }
   }
 }
@@ -81,6 +88,8 @@ export class StellarStateLedger implements StateLedger {
   private readonly contract: Contract;
   private readonly writer: Keypair;
   private readonly passphrase: string;
+  /** The write in progress: writes of this process go one at a time. */
+  private writing: Promise<unknown> = Promise.resolve();
 
   constructor(private readonly options: StellarLedgerOptions) {
     this.network = options.network;
@@ -110,7 +119,11 @@ export class StellarStateLedger implements StateLedger {
   }
 
   async write(key: Buffer, entry: LedgerEntry): Promise<LedgerReceipt> {
-    return withRetries('write', this.options.logger, () => this.submit(key, entry));
+    // One write at a time in this process: each transaction takes the writer account's next sequence
+    // number, and two built from the same account state collide (txBAD_SEQ).
+    const run = this.writing.then(() => this.record(key, entry));
+    this.writing = run.catch(() => undefined);
+    return run;
   }
 
   /**
@@ -152,7 +165,34 @@ export class StellarStateLedger implements StateLedger {
     return `https://stellar.expert/explorer/${EXPLORER_NETWORK[this.network]}/contract/${this.options.contractId}`;
   }
 
-  private async submit(key: Buffer, entry: LedgerEntry): Promise<LedgerReceipt> {
+  /**
+   * Sends a write and follows that transaction until it lands. Only a transaction that expired
+   * without being included, or that failed, is sent again, so a lost answer never records twice.
+   */
+  private async record(key: Buffer, entry: LedgerEntry): Promise<LedgerReceipt> {
+    for (let attempt = 1; ; attempt += 1) {
+      const hash = await withRetries('write', this.options.logger, () => this.send(key, entry), WRITE_ATTEMPTS);
+      const result = await withRetries(
+        'poll',
+        this.options.logger,
+        () => this.server.pollTransaction(hash, { attempts: POLL_ATTEMPTS, sleepStrategy: rpc.BasicSleepStrategy }),
+        WRITE_ATTEMPTS,
+      );
+      if (result.status === rpc.Api.GetTransactionStatus.SUCCESS) {
+        const seq = result.returnValue ? Number(scValToNative(result.returnValue)) : Number.NaN;
+        if (!Number.isFinite(seq)) throw new LedgerError(`stellar transaction ${hash} returned no sequence`);
+        return { seq, txHash: hash };
+      }
+      // Not included before its time bound, or included and failed: nothing was recorded.
+      const error = new LedgerError(`stellar transaction ${hash} did not succeed (${result.status})`);
+      if (attempt >= ATTEMPTS) throw error;
+      this.options.logger.warn({ err: error, attempt }, 'stellar write did not land, sending it again');
+      await sleep(1000 * 2 ** attempt * (0.5 + Math.random()));
+    }
+  }
+
+  /** Builds, signs and sends a write; returns its hash once the network accepted it. */
+  private async send(key: Buffer, entry: LedgerEntry): Promise<string> {
     const account = await this.server.getAccount(this.writer.publicKey());
     const transaction = new TransactionBuilder(account, { fee: INCLUSION_FEE, networkPassphrase: this.passphrase })
       .addOperation(
@@ -165,7 +205,7 @@ export class StellarStateLedger implements StateLedger {
           nativeToScVal(entry.openFindings, { type: 'u32' }),
         ),
       )
-      .setTimeout(60)
+      .setTimeout(TX_TIMEOUT_SECONDS)
       .build();
 
     let prepared;
@@ -179,17 +219,19 @@ export class StellarStateLedger implements StateLedger {
       throw error;
     }
     prepared.sign(this.writer);
-
-    const sent = await this.server.sendTransaction(prepared);
+    // The hash is known before sending: if the answer to the send is lost, the network may still have
+    // accepted it, so `record` follows this hash (and resends only once it expired) instead of building another.
+    const hash = Buffer.from(prepared.hash()).toString('hex');
+    let sent;
+    try {
+      sent = await this.server.sendTransaction(prepared);
+    } catch (error) {
+      this.options.logger.warn({ err: error, hash }, 'no answer to a stellar send, following the transaction');
+      return hash;
+    }
     if (sent.status === 'ERROR' || sent.status === 'TRY_AGAIN_LATER') {
       throw new LedgerError(`stellar refused the transaction (${sent.status})`);
     }
-    const result = await this.server.pollTransaction(sent.hash, { attempts: 30, sleepStrategy: rpc.BasicSleepStrategy });
-    if (result.status !== rpc.Api.GetTransactionStatus.SUCCESS) {
-      throw new LedgerError(`stellar transaction ${sent.hash} did not succeed (${result.status})`);
-    }
-    const seq = result.returnValue ? Number(scValToNative(result.returnValue)) : Number.NaN;
-    if (!Number.isFinite(seq)) throw new LedgerError(`stellar transaction ${sent.hash} returned no sequence`);
-    return { seq, txHash: sent.hash };
+    return sent.hash;
   }
 }

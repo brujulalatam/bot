@@ -9,6 +9,7 @@ import type { ServerEnv } from '@/config/env';
 import type { Logger } from '@/core/logger';
 import type { ConnectedGitHubApp } from '@/github/github-app';
 import { sweepLabelsJob } from '@/jobs/catalog';
+import { removeStaleWorkspaces } from '@/security/workspace';
 import { HealthBeacon } from '@/worker/health';
 import { DEFAULT_WORKER_OPTIONS, JobWorker } from '@/worker/worker';
 
@@ -55,6 +56,9 @@ export class WorkerService implements OnApplicationBootstrap, BeforeApplicationS
   }
 
   async onApplicationBootstrap(): Promise<void> {
+    // Scan folders of a process that died mid-scan (OOM, SIGKILL) hold pull request code.
+    const removed = await removeStaleWorkspaces();
+    if (removed > 0) this.logger.info({ removed }, 'removed stale scan workspaces');
     this.worker.start();
     this.beacon.start();
     this.logger.info(

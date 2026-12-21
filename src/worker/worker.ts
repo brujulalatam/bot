@@ -42,14 +42,17 @@ export type RetryPolicy = (error: unknown, spentUsd: number) => boolean;
 
 export type ErrorDescriber = (error: unknown) => string;
 
+/** Waits `ms` or until `signal` aborts; the abort listener is removed either way, so the long-lived signal does not collect them. */
 const sleep = (ms: number, signal: AbortSignal) =>
   new Promise<void>((resolve) => {
     if (signal.aborted) return resolve();
-    const timer = setTimeout(resolve, ms);
-    signal.addEventListener('abort', () => {
+    const done = (): void => {
       clearTimeout(timer);
+      signal.removeEventListener('abort', done);
       resolve();
-    });
+    };
+    const timer = setTimeout(done, ms);
+    signal.addEventListener('abort', done, { once: true });
   });
 
 /**

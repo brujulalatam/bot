@@ -1,4 +1,4 @@
-import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { lstat, mkdir, mkdtemp, readdir, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { type Octokit, type RepoRef, isStatus } from '@/github/types';
@@ -19,8 +19,12 @@ export interface Workspace {
   cleanup: () => Promise<void>;
 }
 
+const WORKSPACE_PREFIX = 'lyzard-scan-';
+/** A workspace untouched this long was left by a process that died mid-scan: no scan runs that long. */
+const STALE_WORKSPACE_MS = 60 * 60 * 1000;
+
 export async function createWorkspace(): Promise<Workspace> {
-  const root = await mkdtemp(join(tmpdir(), 'lyzard-scan-'));
+  const root = await mkdtemp(join(tmpdir(), WORKSPACE_PREFIX));
   const workspace: Workspace = {
     root,
     head: join(root, 'head'),
@@ -33,6 +37,35 @@ export async function createWorkspace(): Promise<Workspace> {
   const folders = [workspace.head, workspace.base, workspace.rules, join(workspace.home, '.cache'), join(workspace.home, '.config')];
   await Promise.all(folders.map((dir) => mkdir(dir, { recursive: true })));
   return workspace;
+}
+
+/**
+ * Removes scan workspaces a process left behind when it died before `cleanup` (OOM, SIGKILL): they
+ * hold pull request code. Only old ones, so a scan another process runs right now is never touched.
+ * Never throws; returns how many it removed.
+ */
+export async function removeStaleWorkspaces(olderThanMs = STALE_WORKSPACE_MS, now = Date.now()): Promise<number> {
+  const dir = tmpdir();
+  let names: string[];
+  try {
+    names = await readdir(dir);
+  } catch {
+    return 0;
+  }
+  let removed = 0;
+  for (const name of names) {
+    if (!name.startsWith(WORKSPACE_PREFIX)) continue;
+    const path = join(dir, name);
+    try {
+      const info = await lstat(path);
+      if (!info.isDirectory() || now - info.mtimeMs < olderThanMs) continue;
+      await rm(path, { recursive: true, force: true });
+      removed += 1;
+    } catch {
+      // Already gone, or not ours to remove.
+    }
+  }
+  return removed;
 }
 
 /**
@@ -57,9 +90,18 @@ export async function writeWorkspaceFile(folder: string, path: string, content: 
   return true;
 }
 
+/** GitHub's 403 for a blob it will not serve because of its size (not a rate limit or a permission). */
+function tooLarge(error: unknown): boolean {
+  if (!isStatus(error, 403)) return false;
+  const { message, response } = error as { message?: string; response?: { data?: unknown } };
+  const errors = (response?.data as { errors?: Array<{ code?: string }> } | undefined)?.errors ?? [];
+  return /too large/i.test(message ?? '') || errors.some((item) => item.code === 'too_large');
+}
+
 /**
  * A file's text at a commit, up to `maxBytes` (raw format, so files over 1 MB work too). Null when
- * it does not exist, is too large, or is not a file.
+ * it does not exist, is too large, or is not a file. Any other failure (rate limits, permissions)
+ * throws, so the scan can say the file was not read.
  */
 export async function fetchRawFile(octokit: Octokit, repo: RepoRef, path: string, ref: string, maxBytes: number): Promise<string | null> {
   try {
@@ -69,7 +111,7 @@ export async function fetchRawFile(octokit: Octokit, repo: RepoRef, path: string
     if (text === null || Buffer.byteLength(text, 'utf8') > maxBytes) return null;
     return text;
   } catch (error) {
-    if (isStatus(error, 404, 403, 422)) return null;
+    if (isStatus(error, 404, 422) || tooLarge(error)) return null;
     throw error;
   }
 }

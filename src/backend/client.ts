@@ -74,7 +74,7 @@ export class BackendClient {
   private readonly fetch: typeof fetch;
   private readonly attempts: number;
   private readonly retryDelayMs: number;
-  /** When the backend last answered, for the health check. */
+  /** When the backend last answered with a success (or an expected status), for the health check. */
   lastContactAt = 0;
 
   constructor(private readonly options: BackendClientOptions) {
@@ -120,7 +120,8 @@ export class BackendClient {
   }
 
   async enqueue(job: EnqueueRequest & { dedupeKey?: string }): Promise<EnqueueResult> {
-    return (await this.request<EnqueueResult>('POST', '/v1/bot/jobs', { body: job })).data;
+    // Without a dedupe key a retried POST the backend already applied would queue the job twice.
+    return (await this.request<EnqueueResult>('POST', '/v1/bot/jobs', { body: job, retry: job.dedupeKey !== undefined })).data;
   }
 
   // Project reports.
@@ -165,13 +166,15 @@ export class BackendClient {
   }
 
   async addSpend(usd: number): Promise<DailySpend> {
-    return (await this.request<DailySpend>('POST', '/v1/bot/spend', { body: { usd } })).data;
+    // Not idempotent: a retry after a lost answer would count the spend twice.
+    return (await this.request<DailySpend>('POST', '/v1/bot/spend', { body: { usd }, retry: false })).data;
   }
 
   // Throttles.
 
   async claimThrottle(key: string, intervalMs: number): Promise<boolean> {
-    return (await this.request<{ claimed: boolean }>('POST', '/v1/bot/throttles/claim', { body: { key, intervalMs } })).data.claimed;
+    // Not idempotent: a retry after a lost answer would find its own claim and report it as taken.
+    return (await this.request<{ claimed: boolean }>('POST', '/v1/bot/throttles/claim', { body: { key, intervalMs }, retry: false })).data.claimed;
   }
 
   async releaseThrottle(key: string): Promise<void> {
@@ -215,7 +218,6 @@ export class BackendClient {
       ...(options.body === undefined ? {} : { body: JSON.stringify(options.body) }),
       signal,
     });
-    this.lastContactAt = Date.now();
     const text = await response.text();
     let data: unknown = null;
     if (text) {
@@ -225,7 +227,10 @@ export class BackendClient {
         data = null;
       }
     }
-    if (response.ok || options.accept?.includes(response.status)) return { status: response.status, data: data as T };
+    if (response.ok || options.accept?.includes(response.status)) {
+      this.lastContactAt = Date.now();
+      return { status: response.status, data: data as T };
+    }
     const code = typeof (data as { error?: unknown } | null)?.error === 'string' ? (data as { error: string }).error : `http-${response.status}`;
     throw new BackendError(response.status, code, `backend answered ${response.status} (${code}) to ${method} ${path.split('?')[0]}`);
   }

@@ -73,19 +73,22 @@ rules:
           - pattern: eval($X)
           - pattern: new Function(..., $X)
           - pattern: Function(..., $X)
-          - pattern: setTimeout($X, ...)
-          - pattern: setInterval($X, ...)
+          - patterns:
+              - pattern-either:
+                  - pattern: setTimeout($X, ...)
+                  - pattern: setInterval($X, ...)
+              # Only code built as a string: passing a function (or a variable holding one) is the normal use.
+              - metavariable-pattern:
+                  metavariable: $X
+                  pattern-either:
+                    - pattern: $A + $B
+                    - pattern: |
+                        `...${$V}...`
           - pattern: require('vm').$RUN($X, ...)
           - pattern: vm.$RUN($X, ...)
       - pattern-not: eval("...")
       - pattern-not: new Function(..., "...")
       - pattern-not: Function(..., "...")
-      - pattern-not: setTimeout(function (...) {...}, ...)
-      - pattern-not: setTimeout((...) => $B, ...)
-      - pattern-not: setInterval(function (...) {...}, ...)
-      - pattern-not: setInterval((...) => $B, ...)
-      - pattern-not: setTimeout($FN, ...)
-      - pattern-not: setInterval($FN, ...)
       - pattern-not: vm.$RUN("...", ...)
 
   - id: lyzard.js.sql-built-from-strings

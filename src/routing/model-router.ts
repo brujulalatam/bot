@@ -95,6 +95,8 @@ export class ModelRouter {
     let attempts = 0;
     let qualityEscalation = false;
     let retriedInPlace = false;
+    /** Tiers that answered overloaded or failing: each gets one try per run. */
+    const unavailableTiers = new Set<string>();
 
     for (;;) {
       attempts += 1;
@@ -103,11 +105,15 @@ export class ModelRouter {
         result = await task.attempt({ model: route.model, effort: route.effort });
       } catch (error) {
         total = addUsage(total, isQualityFailure(error) ? error.usage : undefined);
+        if (isUnavailable(error)) unavailableTiers.add(route.tier);
         let next = isQualityFailure(error)
           ? escalateRoute(route, preferences, this.settings)
           : isUnavailable(error)
             ? alternateRoute(route, preferences, this.settings)
             : null;
+        // Never back to a tier that was already unavailable: the error goes back to the worker, which
+        // retries the job later with backoff instead of bouncing between tiers.
+        if (next && isUnavailable(error) && unavailableTiers.has(next.tier)) next = null;
         // Malformed JSON is rare and rarely happens twice: with no stronger model left, try the same
         // one once more instead of failing the job.
         if (!next && error instanceof LlmInvalidOutputError && !retriedInPlace) {

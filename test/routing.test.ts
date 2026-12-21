@@ -311,6 +311,22 @@ describe('ModelRouter.run', () => {
     expect(usage.model).toBe('claude-sonnet-5-5');
   });
 
+  it('tries each tier once when every model is overloaded, then gives up', async () => {
+    const router = new ModelRouter(settings, null, null, logger);
+    const tried: string[] = [];
+    await expect(
+      router.run('acme/app', signals({ sensitiveFiles: 1 }), auto, {
+        attempt: async (choice): Promise<{ usage: ReturnType<typeof fakeUsage> }> => {
+          tried.push(choice.model);
+          throw new Anthropic.InternalServerError(529, undefined, 'Overloaded', new Headers());
+        },
+        usageOf: (value) => value.usage,
+      }),
+    ).rejects.toBeInstanceOf(Anthropic.InternalServerError);
+    expect(tried.length).toBeGreaterThan(1);
+    expect(new Set(tried).size).toBe(tried.length);
+  });
+
   it('does not retry errors another model cannot fix', async () => {
     const router = new ModelRouter(settings, null, null, logger);
     let attempts = 0;

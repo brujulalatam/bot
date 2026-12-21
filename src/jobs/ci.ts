@@ -77,7 +77,8 @@ export async function analyzeCiFailures(context: PrJobContext, options: CiOption
 
   const keys = failures.map((failure) => failure.key).sort();
   const previous = handle.state.ci;
-  if (!options.force && previous?.sha === info.headSha && previous.analyzedKeys.join() === keys.join()) {
+  const autofixAttempts = Math.max(handle.state.ciAutofixAttempts ?? 0, previous?.autofixAttempts ?? 0);
+  if (!options.force && previous?.sha === info.headSha && previous.error === null && previous.analyzedKeys.join() === keys.join()) {
     return 'unchanged';
   }
 
@@ -97,7 +98,7 @@ export async function analyzeCiFailures(context: PrJobContext, options: CiOption
     // The fix is pushed without a human in the loop when autofix applies, or on `fix ci`.
     const writesCode =
       info.sameRepo &&
-      (options.applyFix || (config.ci.autofix && (previous?.autofixAttempts ?? 0) < config.ci.max_autofix_attempts));
+      (options.applyFix || (config.ci.autofix && autofixAttempts < config.ci.max_autofix_attempts));
     const stats = diffStats(files, createSensitivityCheck(config.routing.sensitive_paths));
     const logChars = failures.reduce((sum, failure) => sum + failure.log.length, 0);
     const {
@@ -128,7 +129,7 @@ export async function analyzeCiFailures(context: PrJobContext, options: CiOption
       at: new Date().toISOString(),
       analyzedKeys: keys,
       groups,
-      autofixAttempts: previous?.autofixAttempts ?? 0,
+      autofixAttempts,
       usage,
       error: null,
     };
@@ -141,6 +142,7 @@ export async function analyzeCiFailures(context: PrJobContext, options: CiOption
       await saveDashboard(dashboard, handle, render);
       await applyCiGroupFix(context, info, handle.state, fixable);
       handle.state.ci.autofixAttempts += 1;
+      handle.state.ciAutofixAttempts = handle.state.ci.autofixAttempts;
     }
     await saveDashboard(dashboard, handle, render);
     log.info({ failures: failures.length, groups: groups.length }, 'CI analysis posted');
@@ -152,7 +154,7 @@ export async function analyzeCiFailures(context: PrJobContext, options: CiOption
       at: new Date().toISOString(),
       analyzedKeys: keys,
       groups: previous?.sha === info.headSha ? previous.groups : [],
-      autofixAttempts: previous?.autofixAttempts ?? 0,
+      autofixAttempts,
       usage: null,
       error: describeLlmError(error),
     };

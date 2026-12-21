@@ -7,7 +7,7 @@
  * It only runs a local page for the browser redirect; the bot itself runs on your server.
  */
 import { randomBytes } from 'node:crypto';
-import { existsSync, readFileSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, readFileSync, writeFileSync } from 'node:fs';
 import { createServer } from 'node:http';
 import { parseArgs } from 'node:util';
 import { Octokit } from 'octokit';
@@ -118,7 +118,10 @@ const server = createServer(async (request, response) => {
         // A new app gets its own secret for signed dashboard states and ledger keys.
         LYZARD_STATE_SECRET: randomBytes(32).toString('hex'),
       }),
+      { mode: 0o600 },
     );
+    // `mode` only applies to a new file: an existing `.env` gets its permissions tightened too.
+    chmodSync(envPath, 0o600);
     const slug = app.slug ?? values.name.toLowerCase();
     writeFileSync(
       '.env.backend',

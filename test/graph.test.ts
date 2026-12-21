@@ -217,6 +217,14 @@ describe('excerptFile', () => {
     expect(usage.text).toContain('4| const user = await findUser(id);');
     expect(usageExcerpt('nothing here', ['findUser'])).toBeNull();
   });
+
+  it('matches names with regex characters as whole identifiers', () => {
+    const ruby = usageExcerpt('vali = 1\nfoo\nbar\nbaz\nok = valid?\n', ['valid?'])!;
+    expect(ruby.used).toEqual(['valid?']);
+    expect(ruby.text).toContain('5| ok = valid?');
+    expect(ruby.text).not.toContain('vali = 1');
+    expect(usageExcerpt('x = $config\n', ['$config'])?.used).toEqual(['$config']);
+  });
 });
 
 function tarHeader(name: string, size: number, type: string): Buffer {
@@ -266,7 +274,18 @@ describe('readTarGz', () => {
 });
 
 describe('SymbolCache', () => {
-  it('keeps parsed files per blob on disk and prunes the old ones', () => {
+  it('keeps blobs another branch saw recently when a build of one branch saves', () => {
+    const parsed = symbols('a.ts', 'export function a() {\n}\n');
+    const cache = new SymbolCache(null);
+    cache.set('acme', 'app', 'main', parsed);
+    cache.save('acme', 'app', new Set(['main']));
+    cache.set('acme', 'app', 'feature', parsed);
+    cache.save('acme', 'app', new Set(['feature']));
+    expect(cache.get('acme', 'app', 'main')).toEqual(parsed);
+    expect(cache.get('acme', 'app', 'feature')).toEqual(parsed);
+  });
+
+  it('keeps parsed files per blob on disk and prunes the old ones', async () => {
     const root = mkdtempSync(join(tmpdir(), 'lyzard-graph-'));
     try {
       const parsed = symbols('a.ts', 'export function a() {\n}\n');
@@ -274,6 +293,7 @@ describe('SymbolCache', () => {
       cache.set('Acme', 'App', 'sha1', parsed);
       cache.set('Acme', 'App', 'sha2', parsed);
       cache.save('Acme', 'App', new Set(['sha1']));
+      await cache.flush();
 
       const reopened = new SymbolCache(root);
       expect(reopened.get('acme', 'app', 'sha1')).toEqual(parsed);
@@ -281,6 +301,14 @@ describe('SymbolCache', () => {
     } finally {
       rmSync(root, { recursive: true, force: true });
     }
+  });
+
+  it('keeps only the repositories used last in memory', () => {
+    const parsed = symbols('a.ts', 'export function a() {\n}\n');
+    const cache = new SymbolCache(null);
+    for (let index = 0; index < 5; index += 1) cache.set('acme', `app${index}`, 'sha', parsed);
+    expect(cache.get('acme', 'app4', 'sha')).toEqual(parsed);
+    expect(cache.get('acme', 'app0', 'sha')).toBeUndefined();
   });
 });
 

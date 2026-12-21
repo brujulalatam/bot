@@ -11,6 +11,7 @@ import { type Octokit, type PullRequestInfo, fetchPullRequest } from '@/github/t
 import { SEVERITY_RANK, messagesFor } from '@/i18n/messages';
 import { describeLlmError } from '@/llm/client';
 import type { Logger } from '@/core/logger';
+import { sanitizeModelText } from '@/core/text';
 import { parsePatch } from '@/diff/patch';
 import { type SourceFile, changeAnchors } from '@/review/context';
 import { type ReviewInput, reviewQualityProblem, runReview, verdictFor } from '@/review/engine';
@@ -197,7 +198,9 @@ async function securityScan(
 
 function checkRunSummary(findings: StoredFinding[], m: ReturnType<typeof messagesFor>): string {
   if (findings.length === 0) return '';
-  return findings.map((finding) => `- ${m.severity[finding.severity]} — ${finding.title} (\`${finding.path}:${finding.startLine}\`)`).join('\n');
+  return findings
+    .map((finding) => `- ${m.severity[finding.severity]} — ${sanitizeModelText(finding.title)} (\`${finding.path}:${finding.startLine}\`)`)
+    .join('\n');
 }
 
 export async function reviewPullRequest(context: PrJobContext, trigger: ReviewTrigger): Promise<void> {
@@ -253,7 +256,7 @@ export async function reviewPullRequest(context: PrJobContext, trigger: ReviewTr
       checkRunId,
       blocking.length > 0 ? 'failure' : 'success',
       blocking.length > 0 ? m.checkRunTitle.blocked(blocking.length) : m.checkRunTitle.passed,
-      checkRunSummary(blocking, m) || summary,
+      checkRunSummary(blocking, m) || sanitizeModelText(summary),
       checkActions,
     );
   };

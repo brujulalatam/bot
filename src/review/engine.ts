@@ -241,11 +241,14 @@ export function normalizeReview(
   const usedIds = new Set<string>();
   const findings: StoredFinding[] = [];
   let strayFindings = 0;
+  /** Previous findings Claude reported again in a finding Lyzard dropped: still there. */
+  const droppedPrevious = new Set<string>();
 
   for (const returned of output.findings) {
     const raw = { ...returned, path: restoreAttribute(returned.path) };
     if (!context.included.has(raw.path)) {
       strayFindings += 1;
+      if (raw.previous_id) droppedPrevious.add(raw.previous_id);
       continue;
     }
     if (!atLeast(raw.severity, input.minSeverity)) continue;
@@ -285,9 +288,21 @@ export function normalizeReview(
   findings.sort((a, b) => SEVERITY_RANK[b.severity] - SEVERITY_RANK[a.severity]);
   const kept = findings.slice(0, input.maxFindings);
   const keptIds = new Set(kept.map((finding) => finding.id));
-  const resolvedIds = input.previousFindings
-    .filter((finding) => finding.status === 'open' && !keptIds.has(finding.id))
-    .map((finding) => finding.id);
+  for (const finding of findings.slice(input.maxFindings)) droppedPrevious.add(finding.id);
+  // A previous finding is resolved when Claude saw its file again and did not report it, or when the
+  // file left the pull request. One on a file it was not shown (budget, binary, no patch), or that it
+  // reported again in a finding Lyzard dropped (cut by maxFindings, path it was not shown), stays open.
+  const inPullRequest = new Set(input.files.map((file) => file.path));
+  const resolvedIds: string[] = [];
+  const carried: StoredFinding[] = [];
+  for (const finding of input.previousFindings) {
+    if (finding.status !== 'open' || keptIds.has(finding.id)) continue;
+    const stillThere =
+      !finding.scanner && inPullRequest.has(finding.path) && (!context.included.has(finding.path) || droppedPrevious.has(finding.id));
+    if (stillThere) carried.push(finding);
+    else resolvedIds.push(finding.id);
+  }
+  const reported = [...kept, ...carried].sort((a, b) => SEVERITY_RANK[b.severity] - SEVERITY_RANK[a.severity]);
 
   const outputChecks = new Map(output.checks.map((check) => [check.name.trim().toLowerCase(), check]));
   const checks: CheckResult[] = input.checks.map((check) => {
@@ -301,10 +316,10 @@ export function normalizeReview(
       .map((entry) => ({ ...entry, path: restoreAttribute(entry.path) }))
       .filter((entry) => input.files.some((file) => file.path === entry.path))
       .slice(0, 25),
-    findings: kept,
+    findings: reported,
     resolvedIds,
     checks,
-    verdict: verdictFor(kept),
+    verdict: verdictFor(reported),
     proposedFindings: output.findings.length,
     strayFindings,
     scanShown: scanHits.length,

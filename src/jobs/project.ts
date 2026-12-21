@@ -34,6 +34,23 @@ function failureMessage(error: unknown): string {
   return describeLlmError(error);
 }
 
+const FINAL_SAVE_ATTEMPTS = 4;
+const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
+
+/** Saves a final state of the report, retrying while the backend is unreachable: the review it records is paid for. */
+async function saveWithRetries(save: () => Promise<void>, log: Logger): Promise<void> {
+  for (let attempt = 1; ; attempt += 1) {
+    try {
+      await save();
+      return;
+    } catch (error) {
+      if (attempt >= FINAL_SAVE_ATTEMPTS) throw error;
+      log.warn({ err: error, attempt }, 'could not save the project report, retrying');
+      await sleep(1000 * 2 ** (attempt - 1));
+    }
+  }
+}
+
 /**
  * Reviews a whole repository at the head of a branch and stores the report: reads the tree, picks
  * the most important files within the budget, runs the project engine through the model router and
@@ -92,16 +109,24 @@ export async function runProjectJob(octokit: Octokit, deps: AppDeps, store: Proj
   const repo = { owner: report.owner, repo: report.repo };
   const log = deps.logger.child({ repo: `${report.owner}/${report.repo}`, job: 'project', report: report.id });
   // Saves go to the backend one after another, in order, so a late progress update never overwrites
-  // the final report. Progress updates are not awaited; the final ones are.
+  // the final report. Progress updates are not awaited and only logged when they fail; the final
+  // ones (`final`) are retried and reject when the backend stays unreachable, so the report never
+  // stays `running` with its result silently lost.
   let saving: Promise<void> = Promise.resolve();
   let ledgerKey: string | undefined;
-  const update = (changes: Partial<ProjectReport>): Promise<void> => {
+  const update = (changes: Partial<ProjectReport>, final = false): Promise<void> => {
     Object.assign(report, changes);
     const snapshot = structuredClone(report);
     const key = ledgerKey;
-    saving = saving.then(() => store.save(snapshot, key)).catch((error: unknown) => log.warn({ err: error }, 'could not save the project report'));
-    return saving;
+    const save = async (): Promise<void> => {
+      await store.save(snapshot, key);
+    };
+    const saved = saving.then(() => (final ? saveWithRetries(save, log) : save()));
+    saving = saved.catch((error: unknown) => log.warn({ err: error }, 'could not save the project report'));
+    return final ? saved : saving;
   };
+  // Set once Claude answered: from then on a failed save fails the job instead of marking the report failed.
+  let reviewed = false;
 
   try {
     void update({ status: 'running', progress: { step: 'collecting', part: 0, parts: 0 } });
@@ -162,7 +187,7 @@ export async function runProjectJob(octokit: Octokit, deps: AppDeps, store: Proj
       },
       (progress) => void update({ progress: { step: progress.stage, part: progress.part, parts: progress.parts } }),
     );
-    void update({ result: run.result, usage: run.usage, progress: { step: 'recording', part: run.parts, parts: run.parts } });
+    reviewed = true;
     if (run.skipped.length > 0) {
       // Parts whose answer stayed unusable: the coverage line counts only what the report covers.
       const skipped = new Set(run.skipped);
@@ -177,6 +202,8 @@ export async function runProjectJob(octokit: Octokit, deps: AppDeps, store: Proj
       });
       log.warn({ skippedFiles: skipped.size }, 'project review skipped parts with unusable answers');
     }
+    // The result is paid for: it is saved before it is recorded on the ledger.
+    await update({ result: run.result, usage: run.usage, progress: { step: 'recording', part: run.parts, parts: run.parts } }, true);
 
     if (deps.ledger) {
       try {
@@ -192,10 +219,12 @@ export async function runProjectJob(octokit: Octokit, deps: AppDeps, store: Proj
         log.warn({ err: error }, 'could not record the report on the ledger');
       }
     }
-    await update({ status: 'done', progress: null, finishedAt: new Date().toISOString() });
+    await update({ status: 'done', progress: null, finishedAt: new Date().toISOString() }, true);
     log.info({ findings: run.result.findings.length, parts: run.parts, costUsd: run.usage.costUsd }, 'project review done');
   } catch (error) {
+    // The review finished and only saving it failed: the job fails rather than marking the report failed.
+    if (reviewed) throw error;
     log.error({ err: error }, 'project review failed');
-    await update({ status: 'failed', progress: null, error: failureMessage(error), finishedAt: new Date().toISOString() });
+    await update({ status: 'failed', progress: null, error: failureMessage(error), finishedAt: new Date().toISOString() }, true);
   }
 }

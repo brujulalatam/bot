@@ -22,9 +22,14 @@ type Webhooks = NonNullable<App['webhooks']>;
 
 const isBot = (sender: Sender | null | undefined): boolean => !sender || sender.type === 'Bot' || sender.login.endsWith('[bot]');
 
+/** Open pull requests whose head is `sha`, in one request instead of listing every open pull request. */
 async function pullRequestsForSha(octokit: Octokit, owner: string, repo: string, sha: string): Promise<number[]> {
-  const pulls = await octokit.paginate(octokit.rest.pulls.list, { owner, repo, state: 'open', per_page: 100 });
-  return pulls.filter((pull) => pull.head.sha === sha).map((pull) => pull.number);
+  const { data: pulls } = await octokit.rest.repos.listPullRequestsAssociatedWithCommit({ owner, repo, commit_sha: sha, per_page: 100 });
+  const associated = pulls.filter((pull) => pull.state === 'open' && pull.head.sha === sha).map((pull) => pull.number);
+  if (associated.length > 0) return associated;
+  // Pull requests from forks are not always associated with the commit in the base repository.
+  const open = await octokit.paginate(octokit.rest.pulls.list, { owner, repo, state: 'open', per_page: 100 });
+  return open.filter((pull) => pull.head.sha === sha).map((pull) => pull.number);
 }
 
 /**
@@ -208,7 +213,10 @@ export function registerHandlers(webhooks: Webhooks, deps: AppDeps): void {
     const owner = payload.repository.owner.login;
     const repo = payload.repository.name;
     let numbers = (run.pull_requests ?? []).flatMap((pull) => (pull ? [pull.number] : []));
-    if (numbers.length === 0) numbers = await pullRequestsForSha(octokit, owner, repo, run.head_sha);
+    // A push to the default branch of this repository has no pull request to look up.
+    const onDefaultBranch =
+      run.head_branch === payload.repository.default_branch && run.head_repository?.full_name === payload.repository.full_name;
+    if (numbers.length === 0 && !onDefaultBranch) numbers = await pullRequestsForSha(octokit, owner, repo, run.head_sha);
     for (const number of numbers) {
       const pr = { owner, repo, number };
       await deps.jobs.enqueue(passed ? mergeJob(installationId, pr) : ciJob(installationId, pr));

@@ -194,9 +194,14 @@ export async function runSecurityScan(request: ScanRequest): Promise<SecuritySca
   const workspace = await createWorkspace();
   try {
     const written = new Set<string>();
+    // Files GitHub failed to serve (rate limit, permissions): their scanners say so instead of "ok".
+    const unread = new Set<string>();
     const manifestText = new Map<string, string>();
     await eachLimit([...new Set([...wanted, ...manifests.map((file) => file.path)])], 8, async (path) => {
-      const text = await source.head(path).catch(() => null);
+      const text = await source.head(path).catch(() => {
+        unread.add(path);
+        return null;
+      });
       if (text === null || text.slice(0, 8000).includes('\u0000') || Buffer.byteLength(text, 'utf8') > MAX_FILE_BYTES) return;
       if (await writeWorkspaceFile(workspace.head, path, scanCopy(path, text))) {
         written.add(path);
@@ -226,14 +231,21 @@ export async function runSecurityScan(request: ScanRequest): Promise<SecuritySca
     const tasks: Array<() => Promise<void>> = [];
     for (const { scanner, targets } of planned) {
       const ready = targets.filter((path) => written.has(path));
+      const missed = targets.filter((path) => unread.has(path)).length;
+      const missedDetail = missed > 0 ? `${missed} changed file(s) could not be read from GitHub` : undefined;
       if (ready.length === 0) {
-        runs.push(skipped(scanner.id, scanner.name));
+        runs.push(
+          missedDetail
+            ? { id: scanner.id, name: scanner.name, status: 'failed', results: 0, durationMs: 0, detail: missedDetail }
+            : skipped(scanner.id, scanner.name),
+        );
         continue;
       }
       tasks.push(async () => {
         const found = await track(runs, scanner.id, scanner.name, async () => {
           const result = await scanner.scan(context, ready);
-          return { value: result.hits, results: result.results, ...(result.detail ? { detail: result.detail } : {}) };
+          const detail = [result.detail, missedDetail].filter(Boolean).join('; ');
+          return { value: result.hits, results: result.results, ...(detail ? { detail } : {}) };
         });
         if (found) hits.push(...found);
       });

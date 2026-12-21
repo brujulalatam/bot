@@ -207,12 +207,14 @@ export function scanCopy(path: string, text: string): string {
 }
 
 /**
- * Lines of a workflow where a ShellCheck directive that turns checks off survives `disarmSuppressions`
- * because YAML hides it from a plain text match (an escaped or folded string). actionlint would honor
- * it in the decoded `run:` script, so the review is told instead of staying silent.
+ * Line ranges of a workflow (the whole YAML string) where a ShellCheck directive that turns checks off
+ * survives `disarmSuppressions` because YAML hides it from a plain text match (an escaped or folded
+ * string). actionlint would honor it in the decoded `run:` script, so the review is told instead of
+ * staying silent. The range covers the whole string, so a directive added in the middle of an existing
+ * script still touches the change.
  */
-export function hiddenShellcheckDirectives(text: string): number[] {
-  const lines = new Set<number>();
+export function hiddenShellcheckDirectives(text: string): Array<{ startLine: number; endLine: number }> {
+  const ranges = new Map<string, { startLine: number; endLine: number }>();
   const lineCounter = new LineCounter();
   try {
     for (const document of parseAllDocuments(text, { uniqueKeys: false, lineCounter })) {
@@ -222,7 +224,11 @@ export function hiddenShellcheckDirectives(text: string): number[] {
           if (typeof node.value !== 'string' || !disablesShellcheck(node.value)) return undefined;
           // Every one is kept: the changed-lines filter decides which reach the review, so a cap could
           // let directives elsewhere in the file hide a new one.
-          lines.add(lineCounter.linePos(node.range?.[0] ?? 0).line);
+          const start = node.range?.[0] ?? 0;
+          const end = node.range?.[1] ?? start;
+          const startLine = lineCounter.linePos(start).line;
+          const endLine = Math.max(startLine, lineCounter.linePos(Math.max(start, end - 1)).line);
+          ranges.set(`${startLine}:${endLine}`, { startLine, endLine });
           return undefined;
         },
       });
@@ -230,7 +236,7 @@ export function hiddenShellcheckDirectives(text: string): number[] {
   } catch {
     // Not YAML a tool can read either.
   }
-  return [...lines].sort((a, b) => a - b);
+  return [...ranges.values()].sort((a, b) => a.startLine - b.startLine || a.endLine - b.endLine);
 }
 
 const absolute = (workspace: Workspace, path: string): string => join(workspace.head, ...path.split('/'));
@@ -541,15 +547,15 @@ const actionlint: CodeScanner = {
     const hits = parseActionlint(output.stdout, workspace.head);
     for (const path of targets) {
       const text = await readOutput(absolute(workspace, path));
-      for (const line of hiddenShellcheckDirectives(text)) {
+      for (const { startLine, endLine } of hiddenShellcheckDirectives(text)) {
         hits.push({
           tool: 'lyzard',
           rule: 'hidden-shellcheck-directive',
           kind: 'workflow',
           severity: 'medium',
           path,
-          startLine: line,
-          endLine: line,
+          startLine,
+          endLine,
           message:
             'A run: script turns ShellCheck checks off through an escaped or folded YAML string, so its shell code was not fully checked; read it by hand.',
           cwe: null,

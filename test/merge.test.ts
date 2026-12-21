@@ -91,6 +91,12 @@ describe('automatic merge', () => {
     const relaxed = mergeSetup(minor, 'merge:\n  auto: true\n  hold_on: [critical, major]\n');
     await reviewPullRequest(relaxed.context, 'auto');
     expect(await autoMerge(relaxed.context, noWait)).toBe('merged');
+
+    // A major finding does not hold it back when hold_on lists only critical ones.
+    const major = { ...REVIEW_OUTPUT, findings: [{ ...REVIEW_OUTPUT.findings[0]!, severity: 'major' }] };
+    const criticalOnly = mergeSetup(major, 'merge:\n  auto: true\n  hold_on: [critical]\n');
+    await reviewPullRequest(criticalOnly.context, 'auto');
+    expect(await autoMerge(criticalOnly.context, noWait)).toBe('merged');
   });
 
   it('waits for a review of the head commit', async () => {

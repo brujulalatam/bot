@@ -112,6 +112,11 @@ export interface DashboardState {
   stateReset: boolean;
   review: ReviewState | null;
   ci: CiState | null;
+  /**
+   * CI fixes Lyzard pushed on this pull request. Kept outside `ci`, which a new head commit clears,
+   * so `ci.max_autofix_attempts` bounds the whole pull request and not each commit.
+   */
+  ciAutofixAttempts?: number;
   actions: Record<string, ActionStatus>;
 }
 

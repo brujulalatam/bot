@@ -56,10 +56,23 @@ describe('BackendClient', () => {
     expect(sent).toHaveLength(3);
 
     const refused = fakeFetch([{ status: 401, body: { error: 'unauthorized' } }]);
-    const error = await client(refused.fetchImpl).getSpend().catch((caught: unknown) => caught);
+    const refusedClient = client(refused.fetchImpl);
+    const error = await refusedClient.getSpend().catch((caught: unknown) => caught);
     expect(error).toBeInstanceOf(BackendError);
     expect(error).toMatchObject({ status: 401, code: 'unauthorized', transient: false });
     expect(refused.sent).toHaveLength(1);
+    // An error answer is no sign of a healthy worker.
+    expect(refusedClient.lastContactAt).toBe(0);
+  });
+
+  it('does not retry writes the backend may have applied before the answer was lost', async () => {
+    const spend = fakeFetch([new TypeError('fetch failed')]);
+    await expect(client(spend.fetchImpl).addSpend(1)).rejects.toThrow('fetch failed');
+    expect(spend.sent).toHaveLength(1);
+
+    const claim = fakeFetch([new TypeError('fetch failed')]);
+    await expect(client(claim.fetchImpl).claimThrottle('sweep', 1000)).rejects.toThrow('fetch failed');
+    expect(claim.sent).toHaveLength(1);
   });
 
   it('returns null for a report the backend does not have', async () => {
