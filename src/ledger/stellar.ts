@@ -29,6 +29,8 @@ const EXPLORER_NETWORK: Record<StellarNetwork, string> = { testnet: 'testnet', m
 /** Inclusion fee in stroops on top of the resource fee the simulation computes (0.0001 XLM). */
 const INCLUSION_FEE = '1000';
 const ATTEMPTS = 3;
+/** Writes of several workers can collide on the writer account's sequence number (txBAD_SEQ): they get more tries. */
+const WRITE_ATTEMPTS = 6;
 
 export interface StellarLedgerOptions {
   network: StellarNetwork;
@@ -41,14 +43,15 @@ export interface StellarLedgerOptions {
 
 const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
 
-async function withRetries<T>(label: string, logger: Logger, run: () => Promise<T>): Promise<T> {
+async function withRetries<T>(label: string, logger: Logger, run: () => Promise<T>, attempts = ATTEMPTS): Promise<T> {
   for (let attempt = 1; ; attempt += 1) {
     try {
       return await run();
     } catch (error) {
-      if (attempt >= ATTEMPTS || error instanceof ContractRejection) throw error;
+      if (attempt >= attempts || error instanceof ContractRejection) throw error;
       logger.warn({ err: error, attempt }, `stellar ${label} failed, retrying`);
-      await sleep(1000 * 2 ** attempt);
+      // Jitter, so writers that collided on a sequence number do not collide again.
+      await sleep(1000 * Math.min(2 ** attempt, 16) * (0.5 + Math.random()));
     }
   }
 }
@@ -81,6 +84,8 @@ export class StellarStateLedger implements StateLedger {
   private readonly contract: Contract;
   private readonly writer: Keypair;
   private readonly passphrase: string;
+  /** The write in progress: writes of this process go one at a time. */
+  private writing: Promise<unknown> = Promise.resolve();
 
   constructor(private readonly options: StellarLedgerOptions) {
     this.network = options.network;
@@ -110,7 +115,11 @@ export class StellarStateLedger implements StateLedger {
   }
 
   async write(key: Buffer, entry: LedgerEntry): Promise<LedgerReceipt> {
-    return withRetries('write', this.options.logger, () => this.submit(key, entry));
+    // One write at a time in this process: each transaction takes the writer account's next sequence
+    // number, and two built from the same account state collide (txBAD_SEQ).
+    const run = this.writing.then(() => withRetries('write', this.options.logger, () => this.submit(key, entry), WRITE_ATTEMPTS));
+    this.writing = run.catch(() => undefined);
+    return run;
   }
 
   /**
