@@ -23,7 +23,7 @@ import { parseCodeScanningAlerts } from '@/security/github';
 import { type ToolCommand, type ToolOutput, ToolTimeoutError, ToolUnavailableError, runTool, scannerEnv } from '@/security/process';
 import { parseSarif, repositoryPath } from '@/security/sarif';
 import { type ScanFile, type ScanSource, changedLines, lineOf, rankHits, runSecurityScan, touchesChange } from '@/security/scan';
-import { disarmSuppressions, hiddenShellcheckDirectives, opengrepRuleId, scanCopy, parseActionlint, parseShellcheck, parseTruffleHog, repoRuleId, trivyMessage } from '@/security/tools';
+import { disarmSuppressions, hiddenShellcheckDirectives, iacCopy, opengrepRuleId, scanCopy, parseActionlint, parseShellcheck, parseTruffleHog, repoRuleId, trivyMessage } from '@/security/tools';
 import type { DependencyAdvisory, ScanHit, SecurityScan } from '@/security/types';
 import { safeRelativePath } from '@/security/workspace';
 
@@ -341,6 +341,68 @@ describe('changed lines', () => {
   });
 });
 
+describe('iacCopy', () => {
+  const copyOf = (path: string, text: string): string => {
+    const copy = iacCopy(path, text);
+    if (!copy.ok) throw new Error(`left out at line ${copy.line}`);
+    return copy.text;
+  };
+
+  it('points every remote source of a Terraform file at a missing local folder, keeping line numbers', () => {
+    const text = [
+      'module "registry" {',
+      '  source  = "evil.example:8443/acme/module/aws"',
+      '}',
+      'module "git" { source = "git::https://10.0.0.5/x.git" }',
+      'module "local" { source = "./modules/vpc" }',
+      'module "parent" {',
+      '  source =',
+      '    "../shared"',
+      '}',
+      'module "escaped" { source = "http://169.254.169.254/\\"x" }',
+      'resource "aws_s3_object" "o" { source_hash = "abc" }',
+    ].join('\n');
+    const copy = copyOf('infra/main.tf', text);
+    expect(copy.split('\n')).toHaveLength(text.split('\n').length);
+    expect(copy).not.toMatch(/evil\.example|10\.0\.0\.5|169\.254/);
+    expect(copy).toContain('source = "./modules/vpc"');
+    expect(copy).toContain('"../shared"');
+    expect(copy).toContain('source_hash = "abc"');
+    expect(copy.match(/\.\/lyzard-remote-module/g)).toHaveLength(3);
+  });
+
+  it('leaves out a file whose source it cannot confirm as a local string (fails closed)', () => {
+    expect(iacCopy('main.tf', 'variable "src" {}\nmodule "m" {\n  source = var.src\n}\n')).toEqual({ ok: false, line: 3 });
+    expect(iacCopy('main.tf', 'module "m" {\n  source = <<EOT\nevil.example/a/b/c\nEOT\n}\n')).toEqual({ ok: false, line: 2 });
+    expect(iacCopy('main.tf.json', '{"module": {"m": {"sour\\u0063e": "evil.example/a/b/c"}}}')).toEqual({ ok: false, line: 1 });
+    expect(iacCopy('main.tf.json', '{"module": {"m": {"source": ["evil.example/a/b/c"]}}}')).toEqual({ ok: false, line: 1 });
+    expect(iacCopy('main.tf.json', '{"module": ')).toEqual({ ok: false, line: 1 });
+  });
+
+  it('accepts only a whole local literal that stays inside the repository', () => {
+    // An expression that starts with a local literal but evaluates to something else.
+    expect(iacCopy('main.tf', 'module "m" {\n  source = "./a" != "" ? var.remote : "./b"\n}\n')).toEqual({ ok: false, line: 2 });
+    // Interpolation in a local-looking path: rewritten, nothing left to resolve.
+    expect(copyOf('main.tf', 'module "m" {\n  source = "./${var.remote}"\n}\n')).toBe('module "m" {\n  source = "./lyzard-remote-module"\n}\n');
+    // A path out of the repository could reach files Lyzard did not rewrite: it is rewritten too.
+    expect(copyOf('envs/prod/main.tf', 'module "m" { source = "../../../head/modules/x" }')).toBe('module "m" { source = "./lyzard-remote-module" }');
+    expect(copyOf('envs/prod/main.tf', 'module "m" { source = "./\\u002e\\u002e/\\u002e\\u002e/x" }')).toBe('module "m" { source = "./lyzard-remote-module" }');
+    // Paths inside the repository, comments and map keys stay as they are.
+    expect(copyOf('envs/prod/main.tf', 'module "vpc" {\n  source = "../../modules/vpc" # shared\n}\n')).toContain('"../../modules/vpc"');
+    expect(copyOf('main.tf', 'locals {\n  m = { source = "./x", other = 1 }\n}\n')).toContain('source = "./x",');
+    expect(iacCopy('main.tf.json', '{"module": {"m": {"source": "../../outside"}}}')).toEqual({ ok: true, text: '{"module": {"m": {"source": "./lyzard-remote-module"}}}' });
+  });
+
+  it('handles Terraform JSON and leaves other files alone', () => {
+    const json = '{"module": {"m": {"source": "evil.example/acme/module/aws"}}}';
+    expect(copyOf('main.tf.json', json)).toBe('{"module": {"m": {"source": "./lyzard-remote-module"}}}');
+    expect(copyOf('values.yaml', 'source: evil.example/x')).toBe('source: evil.example/x');
+    expect(copyOf('main.tofu', 'source = "evil.example/x/y/z"')).toBe('source = "./lyzard-remote-module"');
+    // The other tools read the file as it is.
+    expect(scanCopy('main.tf', 'source = "evil.example/x/y/z"')).toBe('source = "evil.example/x/y/z"');
+  });
+});
+
 describe('runTool', () => {
   it('passes only the scanner environment, never the worker secrets', async () => {
     process.env.ANTHROPIC_API_KEY = 'sk-test-must-not-leak';
@@ -486,6 +548,11 @@ describe('runSecurityScan', () => {
     expect(calls.find((call) => call.binary === 'opengrep')?.args).toContain('--disable-nosem');
     // No tool got the worker's environment.
     for (const call of calls) expect(Object.keys(call.env ?? {})).not.toContain('ANTHROPIC_API_KEY');
+    // Offline tools cannot reach a host a pull request names; only the dependency checks get the network.
+    for (const call of calls) {
+      const online = call.binary === 'osv-scanner' || call.binary === 'guarddog';
+      expect(call.env?.HTTPS_PROXY, call.binary).toBe(online ? undefined : 'http://127.0.0.1:9');
+    }
   });
 
   it('leaves out the tools a repository skips and widens to changed files on request', async () => {

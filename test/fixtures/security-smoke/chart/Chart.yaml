@@ -1,0 +1,8 @@
+# Security smoke test input: the dependency's repository is the port the smoke test watches.
+apiVersion: v2
+name: smoke
+version: 0.1.0
+dependencies:
+  - name: remote
+    version: 1.0.0
+    repository: http://127.0.0.1:47123/charts

@@ -1,0 +1,10 @@
+# Security smoke test input. Never run.
+- hosts: all
+  roles:
+    - remote_role
+  tasks:
+    - name: Fetch without checking certificates
+      ansible.builtin.get_url:
+        url: https://example.com/file
+        dest: /tmp/file
+        validate_certs: false
