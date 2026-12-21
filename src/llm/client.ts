@@ -2,7 +2,7 @@ import Anthropic from '@anthropic-ai/sdk';
 import { betaZodOutputFormat } from '@anthropic-ai/sdk/helpers/beta/zod';
 import type { z } from 'zod';
 import type { SpendBudget } from '@/core/budget';
-import { noteSpend } from '@/core/job-context';
+import { noteSpend, throwIfLeaseLost } from '@/core/job-context';
 import type { Logger } from '@/core/logger';
 import { estimateCostUsd } from '@/llm/models';
 import type { RouteSummary } from '@/routing/router';
@@ -122,6 +122,7 @@ export function createLlmClient(options: LlmClientOptions): LlmClient {
 
   return {
     async structured<S extends z.ZodType>(request: StructuredRequest<S>) {
+      throwIfLeaseLost();
       if (options.budget && !(await options.budget.canSpend())) throw new BudgetExceededError();
 
       const useFallback = FALLBACK_MODELS.has(request.model);

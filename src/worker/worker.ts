@@ -32,7 +32,8 @@ export const DEFAULT_WORKER_OPTIONS: Omit<WorkerOptions, 'worker' | 'concurrency
   maxBackoffMs: 30_000,
 };
 
-export type JobHandler = (job: LeasedJob) => Promise<void>;
+/** `signal` aborts when the lease is lost; `throwIfLeaseLost` checks it from the job context too. */
+export type JobHandler = (job: LeasedJob, signal: AbortSignal) => Promise<void>;
 
 /** Shortest time between two empty polls of one loop. */
 const MIN_EMPTY_POLL_MS = 250;
@@ -121,15 +122,15 @@ export class JobWorker {
   async run(job: LeasedJob): Promise<void> {
     const log = this.logger.child({ jobId: job.id, jobType: job.type, attempt: job.attempts });
     this.active.add(job.id);
-    let leaseLost = false;
+    const lease = new AbortController();
     const beat = setInterval(() => {
-      if (leaseLost) return;
+      if (lease.signal.aborted) return;
       this.source
         .heartbeat(job.id, job.leaseToken)
         .then((kept) => {
-          if (!kept) {
-            leaseLost = true;
-            log.warn('lost the lease on a running job; it may run again elsewhere');
+          if (!kept && !lease.signal.aborted) {
+            lease.abort();
+            log.warn('lost the lease on a running job; it may run again elsewhere, so it stops before its next paid call or write');
           }
         })
         .catch((error: unknown) => log.warn({ err: error }, 'could not extend the job lease'));
@@ -138,7 +139,7 @@ export class JobWorker {
     try {
       await runInJobContext(job.id, async (context) => {
         try {
-          await this.handler(job);
+          await this.handler(job, lease.signal);
         } catch (error) {
           const retry = job.attempts < job.maxAttempts && this.retryPolicy(error, context.spentUsd);
           log.error({ err: error, retry, spentUsd: context.spentUsd }, 'job failed');
@@ -147,7 +148,7 @@ export class JobWorker {
         }
         log.info({ ms: Date.now() - started, spentUsd: context.spentUsd }, 'job done');
         await this.report(() => this.source.complete(job.id, job.leaseToken), log);
-      });
+      }, lease.signal);
     } finally {
       clearInterval(beat);
       this.active.delete(job.id);

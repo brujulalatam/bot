@@ -9,6 +9,7 @@ import {
   scValToNative,
   xdr,
 } from '@stellar/stellar-sdk';
+import { throwIfLeaseLost } from '@/core/job-context';
 import type { Logger } from '@/core/logger';
 import { type LedgerEntry, LedgerError, type LedgerReceipt, type LedgerRecord, type StateLedger } from '@/ledger/types';
 
@@ -121,7 +122,11 @@ export class StellarStateLedger implements StateLedger {
   async write(key: Buffer, entry: LedgerEntry): Promise<LedgerReceipt> {
     // One write at a time in this process: each transaction takes the writer account's next sequence
     // number, and two built from the same account state collide (txBAD_SEQ).
-    const run = this.writing.then(() => this.record(key, entry));
+    const run = this.writing.then(() => {
+      // A job that lost its lease must not record while another worker runs it.
+      throwIfLeaseLost();
+      return this.record(key, entry);
+    });
     this.writing = run.catch(() => undefined);
     return run;
   }
