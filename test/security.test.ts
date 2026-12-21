@@ -23,7 +23,7 @@ import { parseCodeScanningAlerts } from '@/security/github';
 import { type ToolCommand, type ToolOutput, ToolTimeoutError, ToolUnavailableError, runTool, scannerEnv } from '@/security/process';
 import { parseSarif, repositoryPath } from '@/security/sarif';
 import { type ScanFile, type ScanSource, changedLines, lineOf, rankHits, runSecurityScan, touchesChange } from '@/security/scan';
-import { disarmSuppressions, hiddenShellcheckDirectives, localizeModuleSources, opengrepRuleId, scanCopy, parseActionlint, parseShellcheck, parseTruffleHog, repoRuleId, trivyMessage } from '@/security/tools';
+import { disarmSuppressions, hiddenShellcheckDirectives, iacCopy, opengrepRuleId, scanCopy, parseActionlint, parseShellcheck, parseTruffleHog, repoRuleId, trivyMessage } from '@/security/tools';
 import type { DependencyAdvisory, ScanHit, SecurityScan } from '@/security/types';
 import { safeRelativePath } from '@/security/workspace';
 
@@ -341,7 +341,13 @@ describe('changed lines', () => {
   });
 });
 
-describe('localizeModuleSources', () => {
+describe('iacCopy', () => {
+  const copyOf = (path: string, text: string): string => {
+    const copy = iacCopy(path, text);
+    if (!copy.ok) throw new Error(`left out at line ${copy.line}`);
+    return copy.text;
+  };
+
   it('points every remote source of a Terraform file at a missing local folder, keeping line numbers', () => {
     const text = [
       'module "registry" {',
@@ -354,20 +360,32 @@ describe('localizeModuleSources', () => {
       '    "../shared"',
       '}',
       'module "escaped" { source = "http://169.254.169.254/\\"x" }',
+      'resource "aws_s3_object" "o" { source_hash = "abc" }',
     ].join('\n');
-    const copy = localizeModuleSources('infra/main.tf', text);
+    const copy = copyOf('infra/main.tf', text);
     expect(copy.split('\n')).toHaveLength(text.split('\n').length);
     expect(copy).not.toMatch(/evil\.example|10\.0\.0\.5|169\.254/);
     expect(copy).toContain('source = "./modules/vpc"');
     expect(copy).toContain('"../shared"');
+    expect(copy).toContain('source_hash = "abc"');
     expect(copy.match(/\.\/lyzard-remote-module/g)).toHaveLength(3);
+  });
+
+  it('leaves out a file whose source it cannot confirm as a local string (fails closed)', () => {
+    expect(iacCopy('main.tf', 'variable "src" {}\nmodule "m" {\n  source = var.src\n}\n')).toEqual({ ok: false, line: 3 });
+    expect(iacCopy('main.tf', 'module "m" {\n  source = <<EOT\nevil.example/a/b/c\nEOT\n}\n')).toEqual({ ok: false, line: 2 });
+    expect(iacCopy('main.tf.json', '{"module": {"m": {"sour\\u0063e": "evil.example/a/b/c"}}}')).toEqual({ ok: false, line: 1 });
+    expect(iacCopy('main.tf.json', '{"module": {"m": {"source": ["evil.example/a/b/c"]}}}')).toEqual({ ok: false, line: 1 });
+    expect(iacCopy('main.tf.json', '{"module": ')).toEqual({ ok: false, line: 1 });
   });
 
   it('handles Terraform JSON and leaves other files alone', () => {
     const json = '{"module": {"m": {"source": "evil.example/acme/module/aws"}}}';
-    expect(localizeModuleSources('main.tf.json', json)).toBe('{"module": {"m": {"source": "./lyzard-remote-module"}}}');
-    expect(localizeModuleSources('values.yaml', 'source = "evil.example/x"')).toBe('source = "evil.example/x"');
-    expect(scanCopy('main.tofu', 'source = "evil.example/x/y/z"')).toBe('source = "./lyzard-remote-module"');
+    expect(copyOf('main.tf.json', json)).toBe('{"module": {"m": {"source": "./lyzard-remote-module"}}}');
+    expect(copyOf('values.yaml', 'source: evil.example/x')).toBe('source: evil.example/x');
+    expect(copyOf('main.tofu', 'source = "evil.example/x/y/z"')).toBe('source = "./lyzard-remote-module"');
+    // The other tools read the file as it is.
+    expect(scanCopy('main.tf', 'source = "evil.example/x/y/z"')).toBe('source = "evil.example/x/y/z"');
   });
 });
 

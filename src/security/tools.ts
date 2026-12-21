@@ -1,11 +1,11 @@
-import { readFile, writeFile } from 'node:fs/promises';
+import { mkdir, readFile, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import picomatch from 'picomatch';
 import { LineCounter, parseAllDocuments, visit } from 'yaml';
 import { type ToolRunner, offlineEnv } from '@/security/process';
 import { type SarifResult, levelSeverity, parseSarif, repositoryPath, sarifErrors, severityWord, tidyMessage } from '@/security/sarif';
 import type { ScanHit, ScanSeverity } from '@/security/types';
-import type { Workspace } from '@/security/workspace';
+import { type Workspace, writeWorkspaceFile } from '@/security/workspace';
 
 export interface ToolContext {
   workspace: Workspace;
@@ -40,7 +40,8 @@ const PIPELINE_FILES = matcher([
 const DOCKER_FILES = matcher(['**/Dockerfile', '**/Dockerfile.*', '**/*.dockerfile', '**/Containerfile', '**/Containerfile.*']);
 const SHELL_FILES = matcher(['**/*.{sh,bash,ksh}']);
 const INFRA_FILES = matcher([
-  '**/*.{tf,tfvars,hcl,bicep}',
+  '**/*.{tf,tfvars,hcl,bicep,tofu}',
+  '**/*.{tf,tofu}.json',
   '**/*.{yml,yaml}',
   '**/*.template.json',
   '**/*cloudformation*.json',
@@ -119,25 +120,63 @@ function disablesShellcheck(value: string): boolean {
   return false;
 }
 
-/** Terraform and OpenTofu files, in HCL or JSON. */
-const TERRAFORM_HCL = /\.(tf|tofu)$/i;
+/** Terraform and OpenTofu files (and other HCL), and their JSON syntax. */
+const TERRAFORM_HCL = /\.(tf|tofu|tfvars|hcl)$/i;
 const TERRAFORM_JSON = /\.(tf|tofu)\.json$/i;
 /** `source = "…"` and `"source": "…"`, escapes included; the alternatives cannot overlap, so matching is linear. */
 const HCL_SOURCE = /(\bsource\s*=\s*)"((?:[^"\\\n]|\\.)*)"/g;
 const JSON_SOURCE = /("source"\s*:\s*)"((?:[^"\\\n]|\\.)*)"/g;
-/** Where remote module sources point in the scan copy: a local folder that does not exist. */
-const NO_MODULE = '"./lyzard-remote-module"';
+/** Every `source =` assignment, to check what follows it. */
+const HCL_ASSIGNMENT = /\bsource\s*=(?!=)\s*/g;
+/** A string literal that names a local path. */
+const LOCAL_LITERAL = /"\.{1,2}[\\/]/y;
+const isLocal = (value: string): boolean => /^\.{1,2}[\\/]/.test(value);
+/** Where remote module sources point in Trivy's copy: a local folder that does not exist. */
+const NO_MODULE = './lyzard-remote-module';
+
+export type IacCopy = { ok: true; text: string } | { ok: false; line: number };
+
+const lineAt = (text: string, offset: number): number => text.slice(0, offset).split('\n').length;
+
+/** Whether a decoded Terraform JSON value holds a `source` that is not a local path. */
+function remoteJsonSource(value: unknown): boolean {
+  if (Array.isArray(value)) return value.some(remoteJsonSource);
+  if (value === null || typeof value !== 'object') return false;
+  return Object.entries(value).some(
+    ([key, item]) => (key === 'source' && (typeof item !== 'string' || !isLocal(item))) || remoteJsonSource(item),
+  );
+}
 
 /**
- * Points every `source` that is not a local path at a folder that does not exist. Trivy resolves the
- * remote modules a Terraform file names (the registry protocol reaches whatever host it names) and no
- * option of `trivy config` turns that off, so it never gets one to resolve. Provider sources are
- * rewritten too, which changes nothing in the scan. Only line contents change, never line numbers.
+ * The copy of an infrastructure file Trivy reads. Trivy resolves the remote Terraform modules a file
+ * names (the registry protocol reaches whatever host it names, a variable's default included) and no
+ * option of `trivy config` turns that off. So every `source` string that is not a local path points at
+ * a folder that does not exist, and the copy fails closed: a file where any `source` is still not a
+ * local string literal afterwards (a variable, an expression, an escaped JSON key) is not given to
+ * Trivy at all. Only line contents change, never line numbers.
  */
-export function localizeModuleSources(path: string, text: string): string {
-  const pattern = TERRAFORM_JSON.test(path) ? JSON_SOURCE : TERRAFORM_HCL.test(path) ? HCL_SOURCE : null;
-  if (!pattern) return text;
-  return text.replace(pattern, (match: string, prefix: string, value: string) => (/^\.{1,2}[\\/]/.test(value) ? match : `${prefix}${NO_MODULE}`));
+export function iacCopy(path: string, text: string): IacCopy {
+  if (TERRAFORM_JSON.test(path)) {
+    // JSON can spell a key with escapes ("sour\u0063e") and repeat it; neither is worth the risk.
+    const escape = text.indexOf('\\u');
+    if (escape >= 0) return { ok: false, line: lineAt(text, escape) };
+    const copy = text.replace(JSON_SOURCE, (match: string, prefix: string, value: string) => (isLocal(value) ? match : `${prefix}"${NO_MODULE}"`));
+    try {
+      if (remoteJsonSource(JSON.parse(copy))) return { ok: false, line: 1 };
+    } catch {
+      return { ok: false, line: 1 };
+    }
+    return { ok: true, text: copy };
+  }
+  if (TERRAFORM_HCL.test(path)) {
+    const copy = text.replace(HCL_SOURCE, (match: string, prefix: string, value: string) => (isLocal(value) ? match : `${prefix}"${NO_MODULE}"`));
+    for (const assignment of copy.matchAll(HCL_ASSIGNMENT)) {
+      LOCAL_LITERAL.lastIndex = assignment.index + assignment[0].length;
+      if (!LOCAL_LITERAL.test(copy)) return { ok: false, line: lineAt(copy, assignment.index) };
+    }
+    return { ok: true, text: copy };
+  }
+  return { ok: true, text };
 }
 
 /**
@@ -146,7 +185,7 @@ export function localizeModuleSources(path: string, text: string): string {
  * every line commented out: still scanned for secrets, never applied.
  */
 export function scanCopy(path: string, text: string): string {
-  const disarmed = disarmSuppressions(localizeModuleSources(path, text));
+  const disarmed = disarmSuppressions(text);
   return path === '.gitleaksignore' ? disarmed.replace(/^(?=.)/gm, '#') : disarmed;
 }
 
@@ -633,16 +672,45 @@ const trivy: CodeScanner = {
   async scan(context, targets) {
     const { workspace } = context;
     const report = outFile(workspace, 'trivy.sarif');
-    // --skip-check-update: the checks embedded in the pinned binary. Trivy looks up the remote Terraform
-    // modules a file names through the registry protocol, and no option stops it (`trivy config` rejects
-    // --offline-scan; on `trivy fs` it does not stop the lookup either): the scan copy has no remote module
-    // source left (localizeModuleSources), and the tool runs behind a dead proxy (offlineEnv). The smoke
-    // test in CI fails if Trivy connects to a module source again.
+    // Trivy reads its own copy of the infrastructure files, where no remote module source is left
+    // (iacCopy): it looks such modules up from the worker, and no option stops it (`trivy config`
+    // rejects --offline-scan; on `trivy fs` it does not stop the lookup either). It also runs behind a
+    // dead proxy (offlineEnv), and the smoke test in CI fails if it connects to a module source again.
+    const folder = join(workspace.root, 'iac');
+    await mkdir(folder, { recursive: true });
+    const skipped: ScanHit[] = [];
+    for (const path of targets) {
+      let text: string;
+      try {
+        text = await readFile(absolute(workspace, path), 'utf8');
+      } catch {
+        continue;
+      }
+      const copy = iacCopy(path, text);
+      if (copy.ok) {
+        await writeWorkspaceFile(folder, path, copy.text);
+        continue;
+      }
+      skipped.push({
+        tool: 'lyzard',
+        rule: 'unchecked-module-source',
+        kind: 'infrastructure',
+        severity: 'medium',
+        path,
+        startLine: copy.line,
+        endLine: copy.line,
+        message:
+          'A module source here is not a plain local path or string (a variable, an expression or an escape), so Lyzard could not keep the scanner from fetching it and left this file out of the infrastructure scan; check where the module comes from by hand.',
+        cwe: 'CWE-918',
+        url: null,
+      });
+    }
+    // --skip-check-update: the checks embedded in the pinned binary.
     const output = await context.run({
       binary: 'trivy',
       args: [
         'config', '--format', 'sarif', '--output', report, '--quiet', '--exit-code', '0', '--skip-check-update', '--skip-version-check',
-        '--disable-telemetry', '--config', '', '--ignorefile', '', '--cache-dir', join(workspace.home, 'trivy'), workspace.head,
+        '--disable-telemetry', '--config', '', '--ignorefile', '', '--cache-dir', join(workspace.home, 'trivy'), folder,
       ],
       cwd: workspace.home,
       timeoutMs: context.timeoutMs,
@@ -653,10 +721,11 @@ const trivy: CodeScanner = {
     const hits = parseSarif(text, {
       tool: 'trivy',
       kind: 'infrastructure',
-      root: workspace.head,
+      root: folder,
       message: trivyMessage,
     }).filter((hit) => wanted.has(hit.path));
-    return { hits, results: hits.length };
+    const detail = skipped.length > 0 ? `${skipped.length} file(s) left out: module source not confirmed local` : undefined;
+    return { hits: [...hits, ...skipped], results: hits.length + skipped.length, ...(detail ? { detail } : {}) };
   },
 };
 

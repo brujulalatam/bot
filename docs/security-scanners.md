@@ -87,9 +87,14 @@ Most tools run offline. These do not:
 Every other tool runs offline, behind a proxy nothing listens on: a tool that tries to reach a host a pull
 request names fails at once instead of making the worker send the request. Trivy needs more than that: it
 looks up the remote Terraform modules a file names through the registry protocol (a request to whatever host
-the `source` names), and no option of `trivy config` stops it. In the copy Trivy reads, every `source` that is
-not a local path points at a folder that does not exist. The smoke test in CI listens on the port its fixture's
-remote modules, Helm chart repository and Ansible role name, and fails if any tool connects.
+the `source` names, a variable's default included), and no option of `trivy config` stops it. Trivy reads its
+own copy of the infrastructure files, where every `source` string that is not a local path points at a folder
+that does not exist. The copy fails closed: a file where any `source` is still not a local string literal (a
+variable, an expression, an escaped JSON key) is left out of Trivy's scan, and the review gets a medium result
+asking to check that module by hand. The image has no git, ssh or hg, so no transport bypasses the proxy, and a
+network namespace (`unshare -n`) is not allowed inside the container. The smoke test in CI listens on the port
+its fixture's remote modules (a variable and an escaped key among them), Helm chart repository and Ansible role
+name, and fails if any tool connects.
 
 Turn them off per repository with `security.dependencies: false`, `security.malicious_packages: false` or
 `security.github_alerts: false`.
