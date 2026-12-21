@@ -96,7 +96,7 @@ function errorMessage(error: unknown): string {
 
 /**
  * Merges a pull request whose head commit Lyzard reviewed without anything that holds it back
- * (`merge.hold_on` findings or a "changes requested" verdict) and whose checks all passed, then
+ * (open findings of a `merge.hold_on` severity) and whose checks all passed, then
  * deletes its branch. Opt-in per repository with `merge.auto`, read from the default branch.
  */
 export async function autoMerge(context: PrJobContext, options: MergeOptions = {}): Promise<MergeOutcome> {
@@ -124,9 +124,8 @@ export async function autoMerge(context: PrJobContext, options: MergeOptions = {
     return outcome('not-reviewed');
   }
   const holding = review.findings.filter((finding) => finding.status === 'open' && settings.hold_on.includes(finding.severity));
-  if (holding.length > 0 || review.verdict === 'request_changes') {
-    return outcome('findings', { holding: holding.length, verdict: review.verdict });
-  }
+  // Only `merge.hold_on` decides: the verdict asks for changes on any major finding, so it would keep the option from relaxing.
+  if (holding.length > 0) return outcome('findings', { holding: holding.length, verdict: review.verdict });
 
   const checks = await checksVerdict(octokit, pr, info.headSha);
   if (checks !== 'passed') return outcome(checks === 'pending' ? 'checks-pending' : 'checks-failed');
