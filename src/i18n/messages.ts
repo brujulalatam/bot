@@ -102,13 +102,14 @@ export interface Messages {
   actionApplyFix: string;
   actionApplyAll: (count: number) => string;
   actionApplyCiFix: string;
+  actionWriteCiFix: string;
   actionRerun: string;
   actionRunning: string;
   actionDone: (shortSha: string) => string;
   actionRerunDone: string;
   actionFailed: (reason: string) => string;
   /** Why a dashboard action failed, shown through `actionFailed`. */
-  actionReasons: { fork: string; rerunRefused: string; commitError: string };
+  actionReasons: { fork: string; rerunRefused: string; commitError: string; ciWriteNothing: string };
   appliedFinding: (shortSha: string) => string;
   checkHeader: { name: string; result: string; details: string };
   footer: (info: FooterInfo) => string;
@@ -130,6 +131,8 @@ export interface Messages {
     resumed: string;
     reviewQueued: string;
     ciQueued: string;
+    ciWritePicked: (author: string, title: string) => string;
+    ciWriteGone: string;
     noCiFailures: string;
     /** `update lockfile`: no package.json of the pull request changes dependencies next to a package-lock.json. */
     lockfileNothing: string;
@@ -282,6 +285,7 @@ const en: Messages = {
   actionApplyFix: 'Apply this fix',
   actionApplyAll: (count) => `Apply all ${count} suggested fixes in one commit`,
   actionApplyCiFix: 'Apply this CI fix',
+  actionWriteCiFix: 'Write this CI fix',
   actionRerun: 'Re-run the failed jobs',
   actionRunning: '⏳ Working on it…',
   actionDone: (sha) => `✅ Applied in ${sha}`,
@@ -291,6 +295,7 @@ const en: Messages = {
     fork: 'the pull request comes from a fork',
     rerunRefused: 'GitHub refused the re-run',
     commitError: 'unexpected error while committing',
+    ciWriteNothing: 'Lyzard pushed nothing: see its reply. Tick it again to retry',
   },
   appliedFinding: (sha) => `✅ Fixed in ${sha}`,
   checkHeader: { name: 'Check', result: 'Result', details: 'Details' },
@@ -360,6 +365,8 @@ const en: Messages = {
     resumed: '▶️ Automatic reviews are back on for this pull request.',
     reviewQueued: '🔍 On it: reviewing the latest commit.',
     ciQueued: '🧪 On it: analyzing the failing CI.',
+    ciWritePicked: (author, title) => `🔧 @${author} asked Lyzard to write the fix for **${title}**.`,
+    ciWriteGone: 'That CI failure is no longer in the analysis: the CI ran again since. Tick the fix of the new analysis.',
     noCiFailures: 'There are no failing CI jobs on the latest commit.',
     lockfileNothing: 'No package.json in this pull request changes its dependencies next to a package-lock.json, so there is no lockfile to update.',
     lockfileInSync: 'package-lock.json already matches package.json: nothing to push.',
@@ -516,6 +523,7 @@ const es: Messages = {
   actionApplyFix: 'Aplicar este arreglo',
   actionApplyAll: (count) => `Aplicar los ${count} arreglos sugeridos en un solo commit`,
   actionApplyCiFix: 'Aplicar este arreglo de CI',
+  actionWriteCiFix: 'Escribir este arreglo de CI',
   actionRerun: 'Volver a correr los jobs fallidos',
   actionRunning: '⏳ Trabajando en eso…',
   actionDone: (sha) => `✅ Aplicado en ${sha}`,
@@ -525,6 +533,7 @@ const es: Messages = {
     fork: 'el pull request viene de un fork',
     rerunRefused: 'GitHub rechazó volver a correrlos',
     commitError: 'error inesperado al hacer el commit',
+    ciWriteNothing: 'Lyzard no subió nada: mirá su respuesta. Marcalo de nuevo para reintentar',
   },
   appliedFinding: (sha) => `✅ Arreglado en ${sha}`,
   checkHeader: { name: 'Chequeo', result: 'Resultado', details: 'Detalle' },
@@ -595,6 +604,8 @@ const es: Messages = {
     resumed: '▶️ Las revisiones automáticas volvieron a estar activas en este pull request.',
     reviewQueued: '🔍 Dale: reviso el último commit.',
     ciQueued: '🧪 Dale: analizo el CI que falla.',
+    ciWritePicked: (author, title) => `🔧 @${author} le pidió a Lyzard que escriba el arreglo de **${title}**.`,
+    ciWriteGone: 'Esa falla de CI ya no está en el análisis: el CI corrió de nuevo desde entonces. Marcá el arreglo del análisis nuevo.',
     noCiFailures: 'No hay jobs de CI fallando en el último commit.',
     lockfileNothing: 'Ningún package.json de este pull request cambia sus dependencias al lado de un package-lock.json: no hay lockfile para actualizar.',
     lockfileInSync: 'package-lock.json ya coincide con package.json: no hay nada para subir.',
