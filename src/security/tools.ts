@@ -617,6 +617,7 @@ const trivy: CodeScanner = {
     const output = await context.run({
       binary: 'trivy',
       args: [
+      args: [
         'config', '--format', 'sarif', '--output', report, '--quiet', '--exit-code', '0', '--skip-check-update', '--skip-version-check',
         '--disable-telemetry', '--offline-scan', '--config', '', '--ignorefile', '', '--cache-dir', join(workspace.home, 'trivy'), workspace.head,
       ],
