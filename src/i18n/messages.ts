@@ -1,3 +1,4 @@
+import type { FixOutcomeStatus, FixProblem } from '@/fix/store';
 import type { AnchorInfo } from '@/dashboard/render';
 import type { RouteAdjustment, RouteReason } from '@/routing/router';
 import type { ToolStatus } from '@/security/types';
@@ -57,6 +58,16 @@ export interface Messages {
   fixNewFile: (path: string) => string;
   humanOnly: string;
   fixInDashboard: string;
+  /** Report fixes: why the worker left a finding unchanged. */
+  fixProblem: Record<FixProblem, string>;
+  /** Report fixes: the pull request Lyzard opens. */
+  fixPr: {
+    titleAll: (count: number) => string;
+    intro: (branch: string, sha: string, login: string) => string;
+    sections: Record<FixOutcomeStatus, string>;
+    commits: string;
+    line: (start: number, end: number) => string;
+  };
   lines: (start: number, end: number) => string;
   actionApplyFix: string;
   actionApplyAll: (count: number) => string;
@@ -170,6 +181,26 @@ const en: Messages = {
   fixNewFile: (path) => `New file ${path}`,
   humanOnly: 'Needs a person',
   fixInDashboard: 'The fix also changes other places: apply it from the Lyzard comment of this pull request.',
+  fixProblem: {
+    'no-answer': 'Lyzard did not answer for this finding.',
+    'no-edits': 'Lyzard marked it fixed but proposed no change.',
+    'did-not-apply': 'The proposed change did not apply to the code on the branch.',
+    'ci-files': 'The fix changes files that CI or the build runs on their own (workflows, build files, package scripts or lockfiles): they run with the repository\'s secrets, so a person makes that change.',
+    'outside-repository': 'The proposed change pointed outside the repository.',
+    'existing-file': 'The proposed change would have replaced a file that exists.',
+    'unseen-file': 'The proposed change edits a file Lyzard did not read.',
+    'too-large': 'The change is too large to make automatically.',
+    'file-gone': 'The file is no longer on the branch.',
+    'commit-failed': 'The change could not be committed.',
+  },
+  fixPr: {
+    titleAll: (count) => `Fix ${count} findings of Lyzard's report`,
+    intro: (branch, sha, login) => `Fixes from Lyzard's report on \`${branch}\` (commit \`${sha}\`), asked for by @${login}.`,
+    sections: { fixed: 'Fixed', human: 'Left to a person', 'not-a-problem': 'Not a problem', failed: 'Not changed' },
+    commits:
+      'Each fix is its own commit, so you can review them one by one. Lyzard wrote this code and the checks already ran on it with the repository\'s secrets: review it as you would a contribution from outside before merging. Lyzard does not merge this pull request: a person does.',
+    line: (start, end) => (end > start ? `lines ${start}–${end}` : `line ${start}`),
+  },
   lines: (start, end) => (start === end ? `line ${start}` : `lines ${start}–${end}`),
   actionApplyFix: 'Apply this fix',
   actionApplyAll: (count) => `Apply all ${count} suggested fixes in one commit`,
@@ -335,6 +366,26 @@ const es: Messages = {
   fixNewFile: (path) => `Archivo nuevo ${path}`,
   humanOnly: 'Lo tiene que resolver una persona',
   fixInDashboard: 'El arreglo también cambia otros lugares: aplicalo desde el comentario de Lyzard de este pull request.',
+  fixProblem: {
+    'no-answer': 'Lyzard no respondió por este hallazgo.',
+    'no-edits': 'Lyzard lo marcó como arreglado pero no propuso ningún cambio.',
+    'did-not-apply': 'El cambio propuesto no se pudo aplicar al código de la rama.',
+    'ci-files': 'El arreglo cambia archivos que el CI o el build ejecutan solos (workflows, archivos de build, scripts del paquete o lockfiles): corren con los secretos del repositorio, así que ese cambio lo hace una persona.',
+    'outside-repository': 'El cambio propuesto apuntaba fuera del repositorio.',
+    'existing-file': 'El cambio propuesto iba a reemplazar un archivo que ya existe.',
+    'unseen-file': 'El cambio propuesto edita un archivo que Lyzard no leyó.',
+    'too-large': 'El cambio es demasiado grande para hacerlo automáticamente.',
+    'file-gone': 'El archivo ya no está en la rama.',
+    'commit-failed': 'No se pudo hacer el commit del cambio.',
+  },
+  fixPr: {
+    titleAll: (count) => `Arreglar ${count} hallazgos del informe de Lyzard`,
+    intro: (branch, sha, login) => `Arreglos del informe de Lyzard sobre \`${branch}\` (commit \`${sha}\`), pedidos por @${login}.`,
+    sections: { fixed: 'Arreglados', human: 'Para una persona', 'not-a-problem': 'No son un problema', failed: 'Sin cambios' },
+    commits:
+      'Cada arreglo es un commit aparte, así podés revisarlos uno por uno. Este código lo escribió Lyzard y los checks ya corrieron sobre él con los secretos del repositorio: revisalo como una contribución de afuera antes de mergear. Lyzard no mergea este pull request: lo hace una persona.',
+    line: (start, end) => (end > start ? `líneas ${start}–${end}` : `línea ${start}`),
+  },
   lines: (start, end) => (start === end ? `línea ${start}` : `líneas ${start}–${end}`),
   actionApplyFix: 'Aplicar este arreglo',
   actionApplyAll: (count) => `Aplicar los ${count} arreglos sugeridos en un solo commit`,

@@ -20,6 +20,7 @@ export const JOB = {
   ci: 'pr.ci',
   branchCleanup: 'repo.branch-cleanup',
   project: 'repo.project',
+  fix: 'repo.fix',
   sweepBranches: 'sweep.branches',
   sweepLabels: 'sweep.labels',
 } as const;
@@ -81,6 +82,7 @@ export const PAYLOADS = {
     branch: z.object({ headRef: z.string().min(1), headSha: z.string().min(1), baseRef: z.string().min(1) }),
   }),
   [JOB.project]: z.object({ installationId: InstallationId, reportId: z.string().min(1) }),
+  [JOB.fix]: z.object({ installationId: InstallationId, fixId: z.string().min(1) }),
   [JOB.sweepBranches]: z.object({}).passthrough(),
   [JOB.sweepLabels]: z.object({}).passthrough(),
 } satisfies Record<JobType, z.ZodType>;

@@ -37,7 +37,8 @@ dashboard ───────────────┘
 | **Automatic model choice** | Each task goes to the cheapest model that fits it: Haiku for docs-only changes and quick questions, Sonnet for regular changes, Opus for large or security-sensitive ones. Results that fail a check are retried on a stronger model, and Lyzard learns per repository when the cheaper model is not enough. |
 | **Tamper-proof state on Stellar** | The digest of every dashboard state is recorded in a Soroban contract that only the bot can write. An edited, replayed or copied dashboard is discarded instead of being trusted. |
 | **Whole-project review** | From the dashboard (app.agentbrujula.com), review an entire branch, not only a diff: Lyzard reads the most important files within a budget (big repositories in parts, merged by a final pass) and writes a report on security, bugs, architecture and maintenance, with every finding linked to its lines. The report's digest is recorded on Stellar too. |
-| **Dashboard** | The Brújula dashboard signs people in with GitHub (through the backend) to see the repositories where Lyzard is installed, start a project review, read its reports, and ask for a review of any open pull request. |
+| **Report fixes** | From a finished project report, send one finding or all of them to be fixed. Lyzard reads the files at the branch head (and the files they depend on), writes each fix, keeps only changes that apply, and opens a pull request against the report's branch with one commit per finding, labeled `lyzard-hold` so a person merges it after Lyzard reviews it. Findings that need a person's decision, or a change to files CI runs on their own, are listed in the pull request instead. |
+| **Dashboard** | The Brújula dashboard signs people in with GitHub (through the backend) to see the repositories where Lyzard is installed, start a project review, read its reports, send findings to be fixed, and ask for a review of any open pull request. |
 
 Commands: `@lyzard review`, `@lyzard fix ci`, `@lyzard pause`, `@lyzard resume`, `@lyzard help`, or any
 question or request in plain language. The label `lyzard-skip` skips a PR.
@@ -230,6 +231,14 @@ every key. Lyzard never reads its configuration from the pull request itself.
   credentials redacted), and fixes whose code looks like a credential are never offered.
 - Whole-project reviews never send credential files to Claude, and report pages render model text from
   escaped Markdown under a strict Content Security Policy.
+- Report fixes need write access to the repository, always go to a new branch and a pull request that is
+  held from auto-merge, never touch files CI or the build runs on their own (`.github/` and other CI
+  configuration, Dockerfiles, compose files, task runners, git hooks and submodules, package manager
+  settings, build files and manifests of every ecosystem, lockfiles, and anything in `package.json` but
+  the registry version of a dependency it already lists: the fix branch's checks run with the
+  repository's secrets), never edit a file
+  Lyzard did not read or replace one that exists, and drop any change that looks like a credential. The
+  pull request says the checks ran on code Lyzard wrote, so it is reviewed like an outside contribution.
 
 ## Costs
 

@@ -9,6 +9,7 @@ import { MemoryStateLedger } from '@/ledger/memory';
 import type { StateLedger } from '@/ledger/types';
 import type { LlmClient, StructuredRequest, Usage } from '@/llm/client';
 import { DEFAULT_TIER_MODELS } from '@/llm/models';
+import { MemoryFixStore } from '@/fix/store';
 import { MemoryProjectStore } from '@/project/store';
 import { ModelRouter } from '@/routing/model-router';
 import type { RoutingMemory } from '@/routing/memory';
@@ -133,6 +134,7 @@ export class FakeGitHub {
 export interface TestDeps extends AppDeps {
   jobs: MemoryJobEnqueuer;
   projects: MemoryProjectStore;
+  fixes: MemoryFixStore;
   throttles: MemoryThrottleStore;
 }
 
@@ -145,6 +147,7 @@ export function testDeps(llm: LlmClient, ledger: StateLedger | null = new Memory
     logger,
     jobs: new MemoryJobEnqueuer(),
     projects: new MemoryProjectStore(),
+    fixes: new MemoryFixStore(),
     throttles: new MemoryThrottleStore(),
     pulls: null,
     appSlug: 'lyzard',

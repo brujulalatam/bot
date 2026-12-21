@@ -3,7 +3,7 @@ import { Module } from '@nestjs/common';
 import type { AppDeps } from '@/app/deps';
 import { APP_DEPS, BOT_ENV, GITHUB_APP, LEDGER, LOGGER } from '@/app/tokens';
 import { BackendModule } from '@/backend/backend.module';
-import { BackendJobEnqueuer, BackendProjectStore, BackendPullStatusStore, BackendThrottleStore } from '@/backend/stores';
+import { BackendFixStore, BackendJobEnqueuer, BackendProjectStore, BackendPullStatusStore, BackendThrottleStore } from '@/backend/stores';
 import type { ServerEnv } from '@/config/env';
 import type { Logger } from '@/core/logger';
 import { GitHubModule } from '@/github/github.module';
@@ -23,7 +23,7 @@ import { WorkerService } from '@/worker/worker.service';
   providers: [
     {
       provide: APP_DEPS,
-      inject: [BOT_ENV, LOGGER, GITHUB_APP, LEDGER, LLM_CLIENT, ModelRouter, BackendJobEnqueuer, BackendProjectStore, BackendThrottleStore, BackendPullStatusStore],
+      inject: [BOT_ENV, LOGGER, GITHUB_APP, LEDGER, LLM_CLIENT, ModelRouter, BackendJobEnqueuer, BackendProjectStore, BackendFixStore, BackendThrottleStore, BackendPullStatusStore],
       useFactory: (
         env: ServerEnv,
         logger: Logger,
@@ -33,6 +33,7 @@ import { WorkerService } from '@/worker/worker.service';
         router: ModelRouter,
         jobs: BackendJobEnqueuer,
         projects: BackendProjectStore,
+        fixes: BackendFixStore,
         throttles: BackendThrottleStore,
         pulls: BackendPullStatusStore,
       ): AppDeps => ({
@@ -42,6 +43,7 @@ import { WorkerService } from '@/worker/worker.service';
         logger,
         jobs,
         projects,
+        fixes,
         throttles,
         pulls,
         appSlug: github.slug,

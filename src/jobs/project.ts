@@ -39,13 +39,13 @@ function failureMessage(error: unknown): string {
  * the most important files within the budget, runs the project engine through the model router and
  * records the report's digest on the ledger.
  */
-interface ProjectGraph {
+export interface ProjectGraph {
   loaded: LoadedGraph;
   rank: Map<string, number>;
 }
 
 /** The code graph of the branch, or null when it is off or cannot be built (the review goes on without it). */
-async function projectGraph(
+export async function projectGraph(
   octokit: Octokit,
   deps: AppDeps,
   repo: RepoRef,

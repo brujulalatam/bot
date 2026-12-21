@@ -32,7 +32,7 @@ export function containsSecret(text: string): boolean {
 
 /** Tags Lyzard uses to fence data in prompts. */
 const PROMPT_TAGS =
-  'task|file|doc|diff|diff_hunk|changed_files|omitted_files|pull_request|title|author|description|request|thread|comment|ci_failure|custom_checks|check|previous_findings|open_review_findings|repository|repository_tree|repository_rules|repository_docs|part|part_notes|candidate_findings|security_scan';
+  'task|file|doc|diff|diff_hunk|changed_files|omitted_files|pull_request|title|author|description|request|thread|comment|ci_failure|custom_checks|check|previous_findings|open_review_findings|repository|repository_tree|repository_rules|repository_docs|part|part_notes|candidate_findings|security_scan|findings|finding';
 const PROMPT_TAG = new RegExp(`<(\\/?)(${PROMPT_TAGS})(?=[\\s>/])`, 'gi');
 const DEFUSED_TAG = new RegExp(`‹(\\/?)(${PROMPT_TAGS})(?=[\\s>/])`, 'gi');
 
