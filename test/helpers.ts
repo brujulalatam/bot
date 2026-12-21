@@ -149,6 +149,7 @@ export function testDeps(llm: LlmClient, ledger: StateLedger | null = new Memory
     projects: new MemoryProjectStore(),
     fixes: new MemoryFixStore(),
     throttles: new MemoryThrottleStore(),
+    installations: { enabledInstallations: async () => new Set<number>() },
     pulls: null,
     appSlug: 'lyzard',
     botLogin: 'lyzard[bot]',
