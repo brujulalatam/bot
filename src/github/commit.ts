@@ -22,6 +22,16 @@ export class CommitError extends Error {
   }
 }
 
+/** GitHub refuses changes to `.github/workflows/` from an app without the Workflows permission. */
+export class WorkflowPermissionError extends CommitError {
+  constructor() {
+    super('GitHub refuses workflow changes from Lyzard: the app needs the Workflows (write) permission');
+    this.name = 'WorkflowPermissionError';
+  }
+}
+
+const touchesWorkflows = (changes: FileChange[]): boolean => changes.some((change) => /^\.github\/workflows\//.test(change.path));
+
 /** Finds the git mode of a file (keeps executables executable) by walking the tree path. */
 async function fileMode(octokit: Octokit, repo: RepoRef, treeSha: string, path: string): Promise<string> {
   const segments = path.split('/');
@@ -93,6 +103,10 @@ export async function commitChanges(
       });
       return { sha: commit.sha, url: commit.html_url };
     } catch (error) {
+      // Lyzard created the branch it pushes to: a refusal there on a workflow change is that permission.
+      if (touchesWorkflows(changes) && (isStatus(error, 403, 404) || (isStatus(error, 422) && /workflow/i.test(String((error as Error).message))))) {
+        throw new WorkflowPermissionError();
+      }
       if (attempt === 0 && isStatus(error, 422, 409)) continue;
       if (isStatus(error, 403, 404)) throw new CommitError('Lyzard has no permission to push to this branch');
       throw error;

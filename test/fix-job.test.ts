@@ -9,7 +9,7 @@ import { JOB } from '@/jobs/catalog';
 import { runFixJob } from '@/jobs/fix';
 import type { ProjectFinding } from '@/project/engine';
 import type { ProjectReport } from '@/project/store';
-import { FakeGitHub, type TestDeps, base64, fakeLlm, testDeps } from '@test/helpers';
+import { FakeGitHub, FakeStatus, type TestDeps, base64, fakeLlm, testDeps } from '@test/helpers';
 
 // npm itself never runs in tests: a fake resolves ^22 to 22.20.8 in the lockfile it is given.
 vi.mock('@/security/process', async (original) => {
@@ -257,6 +257,106 @@ describe('report fix job', () => {
       expect(repo.messages).toEqual([]);
       expect(repo.pulls).toEqual([]);
       expect(deps.fixes.saved.at(-1)!.outcomes).toEqual([expect.objectContaining({ findingId: 'f1', status: 'human', note: expect.stringContaining('lockfile') })]);
+    });
+  });
+
+  describe('files CI runs on its own', () => {
+    const workflow = [
+      'name: CI',
+      'on: [push]',
+      'jobs:',
+      '  test:',
+      '    runs-on: ubuntu-latest',
+      '    steps:',
+      '      - uses: actions/checkout@v5',
+      '      - run: npm test',
+      '',
+    ].join('\n');
+    const CHECKOUT_SHA = 'a'.repeat(40);
+    const withTags = (repo: ReturnType<typeof fakeRepo>) =>
+      repo.gh.on('GET /repos/actions/checkout/git/ref/*', (request) =>
+        request.path.endsWith('/tags/v5') ? { ref: 'refs/tags/v5', object: { type: 'commit', sha: CHECKOUT_SHA } } : undefined,
+      );
+    const ciFinding = finding('w1', '.github/workflows/ci.yml', {
+      title: 'CI sin permissions, con actions por tag y credenciales persistidas',
+      explanation: 'El token tiene los permisos por defecto.',
+      recommendation: 'Declarar permisos mínimos, fijar las actions por SHA y usar persist-credentials: false.',
+    });
+
+    it('harden a workflow by code, without the model, in a held pull request', async () => {
+      const repo = fakeRepo({ ...files, '.github/workflows/ci.yml': workflow });
+      withTags(repo);
+      const llm = fakeLlm({});
+      deps = testDeps(llm);
+      const subject = report([ciFinding], 'es');
+      await runFixJob(repo.gh.octokit(), deps, 99, fixOf(subject, 'finding', ['w1']), subject);
+
+      expect(llm.calls).toEqual([]);
+      const hardened = repo.filesOf('lyzard/fix-20261221000100000-123456').get('.github/workflows/ci.yml')!;
+      expect(hardened).toBe(
+        [
+          'name: CI',
+          'on: [push]',
+          'permissions:',
+          '  contents: read',
+          '',
+          'jobs:',
+          '  test:',
+          '    runs-on: ubuntu-latest',
+          '    steps:',
+          `      - uses: actions/checkout@${CHECKOUT_SHA} # v5`,
+          '        with:',
+          '          persist-credentials: false',
+          '      - run: npm test',
+          '',
+        ].join('\n'),
+      );
+      expect(repo.labels).toEqual([['lyzard-hold']]);
+      const outcome = deps.fixes.saved.at(-1)!.outcomes[0]!;
+      expect(outcome).toMatchObject({ findingId: 'w1', status: 'fixed' });
+      expect(outcome.note).toBe(
+        'Lyzard lo endureció sin el modelo: fijó `actions/checkout@v5` al commit del tag; agregó `persist-credentials: false` al checkout; agregó `permissions: contents: read`.',
+      );
+    });
+
+    it('leave any other finding in them to a person at once, without the model', async () => {
+      const repo = fakeRepo({ ...files, Dockerfile: 'FROM node:22\nUSER root\n' });
+      const llm = fakeLlm({});
+      deps = testDeps(llm);
+      const subject = report([finding('d1', 'Dockerfile'), finding('w2', '.github/workflows/ci.yml', { title: 'Tests run on Node 20' })]);
+      repo.filesOf('main').set('.github/workflows/ci.yml', workflow);
+      await runFixJob(repo.gh.octokit(), deps, 99, fixOf(subject, 'all', ['d1', 'w2']), subject);
+
+      expect(llm.calls).toEqual([]);
+      expect(repo.pulls).toEqual([]);
+      expect(deps.fixes.saved.at(-1)!.outcomes).toEqual([
+        { findingId: 'd1', status: 'human', note: expect.stringContaining('runs on its own') },
+        { findingId: 'w2', status: 'human', note: expect.stringContaining('runs on its own') },
+      ]);
+    });
+
+    it('show the change to apply by hand when GitHub refuses workflow changes from the app', async () => {
+      const repo = fakeRepo({ ...files, '.github/workflows/ci.yml': workflow });
+      withTags(repo);
+      repo.gh
+        .override(
+          'PATCH /repos/acme/app/git/refs/*',
+          () => new FakeStatus(422, 'refusing to allow a GitHub App to create or update workflow `.github/workflows/ci.yml` without `workflows` permission'),
+        )
+        .on('DELETE /repos/acme/app/git/refs/*', () => ({}));
+      deps = testDeps(fakeLlm({}));
+      const subject = report([ciFinding]);
+      await runFixJob(repo.gh.octokit(), deps, 99, fixOf(subject, 'finding', ['w1']), subject);
+
+      expect(repo.pulls).toEqual([]);
+      const saved = deps.fixes.saved.at(-1)!;
+      expect(saved).toMatchObject({ status: 'done', pull: null });
+      const note = saved.outcomes[0]!.note;
+      expect(saved.outcomes[0]!.status).toBe('human');
+      expect(note).toContain('**Workflows (write)**');
+      expect(note).toContain('```diff\n--- a/.github/workflows/ci.yml\n+++ b/.github/workflows/ci.yml\n');
+      expect(note).toContain(`+      - uses: actions/checkout@${CHECKOUT_SHA} # v5`);
+      expect(note.length).toBeLessThanOrEqual(2000);
     });
   });
 

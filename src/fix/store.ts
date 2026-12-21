@@ -22,7 +22,10 @@ export type FixProblem =
   | 'too-large'
   | 'file-gone'
   | 'commit-failed'
-  | 'lockfile';
+  | 'lockfile'
+  /** The finding is in a file CI or the build runs on its own: left to a person without asking the model. */
+  | 'ci-finding'
+  | 'workflows-permission';
 
 export interface FixOutcome {
   findingId: string;

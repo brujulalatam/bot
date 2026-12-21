@@ -45,6 +45,8 @@ export interface PlannedOutcome {
   status: FixOutcome['status'];
   note: string;
   problem?: FixProblem;
+  /** Markdown Lyzard wrote itself (not the model), shown after the note as it is: a diff to apply by hand. */
+  detail?: string;
 }
 
 export interface FixPart {

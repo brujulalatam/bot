@@ -74,6 +74,21 @@ export interface Messages {
   fixInDashboard: string;
   /** Report fixes: why the worker left a finding unchanged. */
   fixProblem: Record<FixProblem, string>;
+  /** Report fixes of GitHub Actions workflows, made by code instead of the model. */
+  hardening: {
+    done: (steps: string[]) => string;
+    pinned: (actions: string[]) => string;
+    permissions: string;
+    persist: (count: number) => string;
+    left: (items: string[]) => string;
+    notTag: (action: string) => string;
+    writes: (signal: string) => string;
+    declared: string;
+    checkoutSet: string;
+    unparsed: string;
+    nothing: string;
+    applyByHand: string;
+  };
   /** Report fixes: the pull request Lyzard opens. */
   fixPr: {
     titleAll: (count: number) => string;
@@ -235,7 +250,23 @@ const en: Messages = {
     'too-large': 'The change is too large to make automatically.',
     'file-gone': 'The file is no longer on the branch.',
     'commit-failed': 'The change could not be committed.',
+    'ci-finding': 'This finding is in a file that CI or the build runs on its own (workflows, Dockerfiles, build files, lockfiles): those run with the repository\'s secrets, so Lyzard does not change them. A person makes it, following the recommendation.',
+    'workflows-permission': 'GitHub refused the workflow change: the Lyzard app needs the **Workflows (write)** permission. An owner of the organization gives it in the app\'s settings and accepts it on the installation; until then, a person applies the change below.',
     lockfile: 'The fix changes a dependency version, but Lyzard could not update the lockfile to match (another package manager, a private registry, workspaces or dependencies that are not registry versions), and the change alone would break installs: a person makes it.',
+  },
+  hardening: {
+    done: (steps) => `Hardened by Lyzard without the model: ${steps.join('; ')}.`,
+    pinned: (actions) => `pinned ${actions.map((action) => `\`${action}\``).join(', ')} to the commit of the tag`,
+    permissions: 'added `permissions: contents: read`',
+    persist: (count) => `added \`persist-credentials: false\` to ${count === 1 ? 'the checkout' : `${count} checkouts`}`,
+    left: (items) => `Left to a person: ${items.join('; ')}.`,
+    notTag: (action) => `\`${action}\` is a branch, not a tag: pin it to a commit by hand (some actions read their ref, like a toolchain name)`,
+    writes: (signal) => `the permissions, because the workflow looks like it writes (\`${signal}\`): declare only the ones it needs`,
+    declared: 'the permissions, because they are already declared: review them',
+    checkoutSet: 'a checkout that already sets `persist-credentials`',
+    unparsed: 'part of the workflow Lyzard could not read safely',
+    nothing: 'Lyzard found nothing in this workflow it can harden on its own.',
+    applyByHand: 'The change, to apply by hand (`git apply`):',
   },
   fixPr: {
     titleAll: (count) => `Fix ${count} findings of Lyzard's report`,
@@ -452,7 +483,23 @@ const es: Messages = {
     'too-large': 'El cambio es demasiado grande para hacerlo automáticamente.',
     'file-gone': 'El archivo ya no está en la rama.',
     'commit-failed': 'No se pudo hacer el commit del cambio.',
+    'ci-finding': 'Este hallazgo está en un archivo que el CI o el build ejecutan solos (workflows, Dockerfiles, archivos de build, lockfiles): corren con los secretos del repositorio, así que Lyzard no los cambia. Lo hace una persona, siguiendo la recomendación.',
+    'workflows-permission': 'GitHub rechazó el cambio del workflow: la app de Lyzard necesita el permiso **Workflows (write)**. Un owner de la organización lo da en la configuración de la app y lo acepta en la instalación; mientras tanto, una persona aplica el cambio de abajo.',
     lockfile: 'El arreglo cambia la versión de una dependencia, pero Lyzard no pudo actualizar el lockfile para que coincida (otro gestor de paquetes, un registry privado, workspaces o dependencias que no son versiones del registry), y el cambio solo rompería la instalación: lo hace una persona.',
+  },
+  hardening: {
+    done: (steps) => `Lyzard lo endureció sin el modelo: ${steps.join('; ')}.`,
+    pinned: (actions) => `fijó ${actions.map((action) => `\`${action}\``).join(', ')} al commit del tag`,
+    permissions: 'agregó `permissions: contents: read`',
+    persist: (count) => `agregó \`persist-credentials: false\` ${count === 1 ? 'al checkout' : `a ${count} checkouts`}`,
+    left: (items) => `Queda para una persona: ${items.join('; ')}.`,
+    notTag: (action) => `\`${action}\` es una rama, no un tag: fijalo a un commit a mano (algunas actions leen su ref, como el nombre de un toolchain)`,
+    writes: (signal) => `los permisos, porque el workflow parece escribir (\`${signal}\`): declará solo los que necesita`,
+    declared: 'los permisos, porque ya están declarados: revisalos',
+    checkoutSet: 'un checkout que ya define `persist-credentials`',
+    unparsed: 'una parte del workflow que Lyzard no pudo leer con seguridad',
+    nothing: 'Lyzard no encontró nada en este workflow que pueda endurecer solo.',
+    applyByHand: 'El cambio, para aplicar a mano (`git apply`):',
   },
   fixPr: {
     titleAll: (count) => `Arreglar ${count} hallazgos del informe de Lyzard`,
