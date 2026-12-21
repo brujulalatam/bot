@@ -115,6 +115,8 @@ interface BuiltRequest {
   text: string;
   path: string;
   preface?: string[];
+  /** Called as soon as the commit exists, before the reply is posted. */
+  onPushed?: (sha: string) => void;
 }
 
 async function answer(
@@ -186,6 +188,7 @@ async function answer(
         `${redactSecrets(result.commitMessage ?? 'Apply change requested in review').slice(0, 72)}\n\nRequested by ${mention.author}, applied by Lyzard.`,
       );
       pushed = commit.sha;
+      built?.onPushed?.(commit.sha);
       parts.push(m.replies.committed(commit.sha.slice(0, 7), commit.url));
     } catch (error) {
       parts.push(m.replies.commitFailed(error instanceof CommitError ? error.message : 'unexpected error'));
@@ -314,11 +317,19 @@ async function applyOption(
     preface.push(m.replies.optionPicked(mention.author, command.option, sanitizeModelText(option.title).replace(/\s+/g, ' ').trim()));
   }
   if (mention.ignoredOptions && mention.ignoredOptions.length > 0) preface.push(m.replies.optionIgnored(command.option, mention.ignoredOptions));
-  let pushed: string | null = null;
+  const outcome: { sha: string | null } = { sha: null };
   try {
-    pushed = await answer(context, mention, info, writer, m, { text: optionRequest(finding, command.option, option), path: finding.path, preface });
+    await answer(context, mention, info, writer, m, {
+      text: optionRequest(finding, command.option, option),
+      path: finding.path,
+      preface,
+      onPushed: (sha) => {
+        outcome.sha = sha;
+      },
+    });
   } finally {
     // A pick that pushed nothing (no change, an error) lets them pick again.
+    const pushed = outcome.sha;
     finding.chosenOption = { ...chosen, state: pushed ? 'applied' : 'failed', sha: pushed };
     if (pushed) {
       finding.status = 'applied';
