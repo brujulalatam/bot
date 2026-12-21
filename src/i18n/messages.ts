@@ -102,13 +102,14 @@ export interface Messages {
   actionApplyFix: string;
   actionApplyAll: (count: number) => string;
   actionApplyCiFix: string;
+  actionWriteCiFix: string;
   actionRerun: string;
   actionRunning: string;
   actionDone: (shortSha: string) => string;
   actionRerunDone: string;
   actionFailed: (reason: string) => string;
   /** Why a dashboard action failed, shown through `actionFailed`. */
-  actionReasons: { fork: string; rerunRefused: string; commitError: string };
+  actionReasons: { fork: string; rerunRefused: string; commitError: string; ciWriteNothing: string };
   appliedFinding: (shortSha: string) => string;
   checkHeader: { name: string; result: string; details: string };
   footer: (info: FooterInfo) => string;
@@ -130,6 +131,8 @@ export interface Messages {
     resumed: string;
     reviewQueued: string;
     ciQueued: string;
+    ciWritePicked: (author: string, title: string) => string;
+    ciWriteGone: string;
     noCiFailures: string;
     /** `update lockfile`: no package.json of the pull request changes dependencies next to a package-lock.json. */
     lockfileNothing: string;
@@ -253,6 +256,10 @@ const en: Messages = {
     'commit-failed': 'The change could not be committed.',
     'ci-finding': 'This finding is in a file that CI or the build runs on its own (workflows, Dockerfiles, build files, lockfiles): those run with the repository\'s secrets, so Lyzard does not change them. A person makes it, following the recommendation.',
     'workflows-permission': 'GitHub refused the workflow change: the Lyzard app needs the **Workflows (write)** permission. An owner of the organization gives it in the app\'s settings and accepts it on the installation; until then, a person applies the change below.',
+    'ci-options': 'This finding is in a file that CI or the build runs on its own (workflows, Dockerfiles, build files, lockfiles), which run with the repository\'s secrets, so Lyzard does not change it on its own: pick one of the options and Lyzard writes the change for you to read before anything is committed.',
+    'prepared-change': 'Lyzard wrote the change, but it touches files that CI or the build runs on their own, which run with the repository\'s secrets: read the diff and, if it is right, apply it, and Lyzard commits exactly that in a pull request.',
+    'change-stale': 'The branch changed since Lyzard prepared this change, so it no longer gives the diff you read: pick the option again for a new one.',
+    'change-applied': 'Lyzard committed the change you approved, exactly as you read it.',
     lockfile: 'The fix changes a dependency version, but Lyzard could not update the lockfile to match (another package manager, a private registry, workspaces or dependencies that are not registry versions), and the change alone would break installs: a person makes it.',
   },
   hardening: {
@@ -282,6 +289,7 @@ const en: Messages = {
   actionApplyFix: 'Apply this fix',
   actionApplyAll: (count) => `Apply all ${count} suggested fixes in one commit`,
   actionApplyCiFix: 'Apply this CI fix',
+  actionWriteCiFix: 'Write this CI fix',
   actionRerun: 'Re-run the failed jobs',
   actionRunning: '⏳ Working on it…',
   actionDone: (sha) => `✅ Applied in ${sha}`,
@@ -291,6 +299,7 @@ const en: Messages = {
     fork: 'the pull request comes from a fork',
     rerunRefused: 'GitHub refused the re-run',
     commitError: 'unexpected error while committing',
+    ciWriteNothing: 'Lyzard pushed nothing: see its reply. Tick it again to retry',
   },
   appliedFinding: (sha) => `✅ Fixed in ${sha}`,
   checkHeader: { name: 'Check', result: 'Result', details: 'Details' },
@@ -360,6 +369,8 @@ const en: Messages = {
     resumed: '▶️ Automatic reviews are back on for this pull request.',
     reviewQueued: '🔍 On it: reviewing the latest commit.',
     ciQueued: '🧪 On it: analyzing the failing CI.',
+    ciWritePicked: (author, title) => `🔧 @${author} asked Lyzard to write the fix for **${title}**.`,
+    ciWriteGone: 'That CI failure is no longer in the analysis: the CI ran again since. Tick the fix of the new analysis.',
     noCiFailures: 'There are no failing CI jobs on the latest commit.',
     lockfileNothing: 'No package.json in this pull request changes its dependencies next to a package-lock.json, so there is no lockfile to update.',
     lockfileInSync: 'package-lock.json already matches package.json: nothing to push.',
@@ -487,6 +498,10 @@ const es: Messages = {
     'commit-failed': 'No se pudo hacer el commit del cambio.',
     'ci-finding': 'Este hallazgo está en un archivo que el CI o el build ejecutan solos (workflows, Dockerfiles, archivos de build, lockfiles): corren con los secretos del repositorio, así que Lyzard no los cambia. Lo hace una persona, siguiendo la recomendación.',
     'workflows-permission': 'GitHub rechazó el cambio del workflow: la app de Lyzard necesita el permiso **Workflows (write)**. Un owner de la organización lo da en la configuración de la app y lo acepta en la instalación; mientras tanto, una persona aplica el cambio de abajo.',
+    'ci-options': 'Este hallazgo está en un archivo que el CI o el build ejecutan solos (workflows, Dockerfiles, archivos de build, lockfiles), que corren con los secretos del repositorio, así que Lyzard no lo cambia por su cuenta: elegí una de las opciones y Lyzard escribe el cambio para que lo leas antes de subir nada.',
+    'prepared-change': 'Lyzard escribió el cambio, pero toca archivos que el CI o el build ejecutan solos y corren con los secretos del repositorio: leé el diff y, si está bien, aplicalo, y Lyzard sube exactamente eso en un pull request.',
+    'change-stale': 'La rama cambió desde que Lyzard preparó este cambio y ya no da el diff que leíste: elegí la opción de nuevo para que lo vuelva a escribir.',
+    'change-applied': 'Lyzard subió el cambio que aprobaste, tal como lo leíste.',
     lockfile: 'El arreglo cambia la versión de una dependencia, pero Lyzard no pudo actualizar el lockfile para que coincida (otro gestor de paquetes, un registry privado, workspaces o dependencias que no son versiones del registry), y el cambio solo rompería la instalación: lo hace una persona.',
   },
   hardening: {
@@ -516,6 +531,7 @@ const es: Messages = {
   actionApplyFix: 'Aplicar este arreglo',
   actionApplyAll: (count) => `Aplicar los ${count} arreglos sugeridos en un solo commit`,
   actionApplyCiFix: 'Aplicar este arreglo de CI',
+  actionWriteCiFix: 'Escribir este arreglo de CI',
   actionRerun: 'Volver a correr los jobs fallidos',
   actionRunning: '⏳ Trabajando en eso…',
   actionDone: (sha) => `✅ Aplicado en ${sha}`,
@@ -525,6 +541,7 @@ const es: Messages = {
     fork: 'el pull request viene de un fork',
     rerunRefused: 'GitHub rechazó volver a correrlos',
     commitError: 'error inesperado al hacer el commit',
+    ciWriteNothing: 'Lyzard no subió nada: mirá su respuesta. Marcalo de nuevo para reintentar',
   },
   appliedFinding: (sha) => `✅ Arreglado en ${sha}`,
   checkHeader: { name: 'Chequeo', result: 'Resultado', details: 'Detalle' },
@@ -595,6 +612,8 @@ const es: Messages = {
     resumed: '▶️ Las revisiones automáticas volvieron a estar activas en este pull request.',
     reviewQueued: '🔍 Dale: reviso el último commit.',
     ciQueued: '🧪 Dale: analizo el CI que falla.',
+    ciWritePicked: (author, title) => `🔧 @${author} le pidió a Lyzard que escriba el arreglo de **${title}**.`,
+    ciWriteGone: 'Esa falla de CI ya no está en el análisis: el CI corrió de nuevo desde entonces. Marcá el arreglo del análisis nuevo.',
     noCiFailures: 'No hay jobs de CI fallando en el último commit.',
     lockfileNothing: 'Ningún package.json de este pull request cambia sus dependencias al lado de un package-lock.json: no hay lockfile para actualizar.',
     lockfileInSync: 'package-lock.json ya coincide con package.json: no hay nada para subir.',
