@@ -21,7 +21,8 @@ export type FixProblem =
   | 'unseen-file'
   | 'too-large'
   | 'file-gone'
-  | 'commit-failed';
+  | 'commit-failed'
+  | 'lockfile';
 
 export interface FixOutcome {
   findingId: string;

@@ -13,6 +13,7 @@ import { reviewJob } from '@/jobs/catalog';
 import { projectGraph } from '@/jobs/project';
 import { describeLlmError, type Usage } from '@/llm/client';
 import { editsToChanges } from '@/fixes/changes';
+import { lockfileUpdates } from '@/fixes/npm-lock';
 import { type ProjectFinding, sumUsage } from '@/project/engine';
 import type { ProjectReport } from '@/project/store';
 import { createSensitivityCheck } from '@/routing/signals';
@@ -235,10 +236,27 @@ export async function runFixJob(octokit: Octokit, deps: AppDeps, installationId:
     const branchName = fixBranchName(fix);
     await octokit.rest.git.createRef({ ...repo, ref: `refs/heads/${branchName}`, sha: headSha });
     let committed = 0;
+    // What the fix branch holds once earlier commits land, for the files a lockfile depends on.
+    const onBranch = new Map<string, string>();
+    const contentAt = async (path: string): Promise<string | null> => onBranch.get(path) ?? (existing.has(path) ? await read(path) : null);
     for (const { finding, edits } of changes) {
+      const fileChanges = editsToChanges(edits);
+      // A dependency version change goes out with its lockfile, or not at all: alone it breaks installs.
+      const locks = await lockfileUpdates(fileChanges, contentAt);
+      if (locks.problem) {
+        log.info({ finding: finding.id, problem: locks.problem }, 'dependency change without a matching lockfile');
+        record({ findingId: finding.id, status: 'human', note: '', problem: 'lockfile' });
+        continue;
+      }
       try {
-        await commitChanges(octokit, repo, branchName, editsToChanges(edits), fixCommitMessage(finding, report));
+        const committing = [...fileChanges, ...locks.changes];
+        await commitChanges(octokit, repo, branchName, committing, fixCommitMessage(finding, report));
         committed += 1;
+        for (const change of committing) {
+          if (!change.path.endsWith('package.json') && !change.path.endsWith('package-lock.json')) continue;
+          const applied = change.transform(await contentAt(change.path));
+          if (applied.ok) onBranch.set(change.path, applied.content);
+        }
       } catch (error) {
         if (!(error instanceof CommitError)) throw error;
         log.warn({ err: error, finding: finding.id }, 'could not commit a fix');

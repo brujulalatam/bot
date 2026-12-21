@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto';
-import { beforeEach, describe, expect, it } from 'vitest';
+import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { dispatchJob, type GitHubApp } from '@/app/dispatch';
 import type { LeasedJob } from '@/backend/types';
 import type { FixOutput } from '@/fix/engine';
@@ -10,6 +10,24 @@ import { runFixJob } from '@/jobs/fix';
 import type { ProjectFinding } from '@/project/engine';
 import type { ProjectReport } from '@/project/store';
 import { FakeGitHub, type TestDeps, base64, fakeLlm, testDeps } from '@test/helpers';
+
+// npm itself never runs in tests: a fake resolves ^22 to 22.20.8 in the lockfile it is given.
+vi.mock('@/security/process', async (original) => {
+  const actual = await original<typeof import('@/security/process')>();
+  const { readFileSync, writeFileSync } = await import('node:fs');
+  const { join } = await import('node:path');
+  return {
+    ...actual,
+    runTool: async (command: { cwd: string }) => {
+      const wanted = JSON.parse(readFileSync(join(command.cwd, 'package.json'), 'utf8')).devDependencies['@types/node'] as string;
+      const lock = JSON.parse(readFileSync(join(command.cwd, 'package-lock.json'), 'utf8'));
+      lock.packages[''].devDependencies['@types/node'] = wanted;
+      lock.packages['node_modules/@types/node'].version = wanted.startsWith('^22') ? '22.20.8' : '26.6.12';
+      writeFileSync(join(command.cwd, 'package-lock.json'), JSON.stringify(lock, null, 2));
+      return { stdout: '', stderr: '', code: 0 };
+    },
+  };
+});
 
 const HEAD = '1'.repeat(40);
 const sha = (text: string): string => createHash('sha1').update(text).digest('hex');
@@ -189,6 +207,57 @@ describe('report fix job', () => {
     });
     expect(saved.usage?.costUsd).toBeGreaterThanOrEqual(0);
     expect(deps.fixes.saved[0]).toMatchObject({ status: 'running' });
+  });
+
+  describe('dependency versions', () => {
+    const pkg = `${JSON.stringify({ name: 'app', devDependencies: { '@types/node': '^26.6.12' } }, null, 2)}\n`;
+    const lock = JSON.stringify(
+      {
+        name: 'app',
+        lockfileVersion: 3,
+        packages: {
+          '': { name: 'app', devDependencies: { '@types/node': '^26.6.12' } },
+          'node_modules/@types/node': { version: '26.6.12', resolved: 'https://registry.npmjs.org/@types/node/-/node-26.6.12.tgz' },
+        },
+      },
+      null,
+      2,
+    );
+    const bump: FixOutput = {
+      fixes: [
+        {
+          finding_id: 'f1',
+          status: 'fixed',
+          covered_by: null,
+          note: 'Types match the Node 22 runtime.',
+          edits: [{ path: 'package.json', find: '"@types/node": "^26.6.12"', replace: '"@types/node": "^22.12.0"' }],
+        },
+      ],
+    };
+
+    it('go out with the regenerated lockfile in the same commit', async () => {
+      const repo = fakeRepo({ ...files, 'package.json': pkg, 'package-lock.json': lock });
+      const subject = report([finding('f1', 'package.json')]);
+      deps = testDeps(fakeLlm({ fix: bump }));
+      await runFixJob(repo.gh.octokit(), deps, 99, fixOf(subject, 'finding', ['f1']), subject);
+
+      const branch = repo.filesOf('lyzard/fix-20261221000100000-123456');
+      expect(branch.get('package.json')).toContain('"@types/node": "^22.12.0"');
+      expect(JSON.parse(branch.get('package-lock.json')!).packages['node_modules/@types/node'].version).toBe('22.20.8');
+      expect(repo.messages).toHaveLength(1);
+      expect(deps.fixes.saved.at(-1)!.outcomes).toEqual([{ findingId: 'f1', status: 'fixed', note: 'Types match the Node 22 runtime.' }]);
+    });
+
+    it('are left to a person when the lockfile is another package manager\'s', async () => {
+      const repo = fakeRepo({ ...files, 'package.json': pkg, 'yarn.lock': '# yarn lockfile v1\n' });
+      const subject = report([finding('f1', 'package.json')]);
+      deps = testDeps(fakeLlm({ fix: bump }));
+      await runFixJob(repo.gh.octokit(), deps, 99, fixOf(subject, 'finding', ['f1']), subject);
+
+      expect(repo.messages).toEqual([]);
+      expect(repo.pulls).toEqual([]);
+      expect(deps.fixes.saved.at(-1)!.outcomes).toEqual([expect.objectContaining({ findingId: 'f1', status: 'human', note: expect.stringContaining('lockfile') })]);
+    });
   });
 
   it('fixes all findings it can, says why for the rest, in the report\'s language', async () => {

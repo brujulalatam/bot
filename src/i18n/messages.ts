@@ -115,6 +115,11 @@ export interface Messages {
     reviewQueued: string;
     ciQueued: string;
     noCiFailures: string;
+    /** `update lockfile`: no package.json of the pull request changes dependencies next to a package-lock.json. */
+    lockfileNothing: string;
+    lockfileInSync: string;
+    /** Lyzard cannot regenerate it: an unsupported setup, or npm failed. */
+    lockfileBlocked: (reason: string) => string;
     committed: (shortSha: string, url: string) => string;
     commitFailed: (reason: string) => string;
     cannotCommitFork: string;
@@ -230,6 +235,7 @@ const en: Messages = {
     'too-large': 'The change is too large to make automatically.',
     'file-gone': 'The file is no longer on the branch.',
     'commit-failed': 'The change could not be committed.',
+    lockfile: 'The fix changes a dependency version, but Lyzard could not update the lockfile to match (another package manager, a private registry, workspaces or dependencies that are not registry versions), and the change alone would break installs: a person makes it.',
   },
   fixPr: {
     titleAll: (count) => `Fix ${count} findings of Lyzard's report`,
@@ -298,6 +304,7 @@ const en: Messages = {
     `Ask anything or request a change: \`${mention} why is this lock needed?\`, \`${mention} rename this function\`. Requests for changes are pushed as a new commit.`,
     `\`${mention} review\` reviews the latest commit again. From the web: tick "Review this pull request again" above, add the \`lyzard-review\` label, or press "Review again" on the Lyzard check.`,
     `\`${mention} fix ci\` analyzes the failing CI and pushes a fix when the cause is in the code.`,
+    `\`${mention} update lockfile\` regenerates package-lock.json after a dependency version change in this pull request, so \`npm ci\` passes again.`,
     `\`${mention} pause\` / \`${mention} resume\` stops or restarts automatic reviews on this pull request.`,
     `\`${mention} apply option 2\` applies one of the ways listed under a finding that needs a person (in its thread, or followed by the finding id here).`,
     'Tick a checkbox above to apply a suggested fix. Add the `lyzard-skip` label to skip a pull request.',
@@ -321,6 +328,9 @@ const en: Messages = {
     reviewQueued: '🔍 On it: reviewing the latest commit.',
     ciQueued: '🧪 On it: analyzing the failing CI.',
     noCiFailures: 'There are no failing CI jobs on the latest commit.',
+    lockfileNothing: 'No package.json in this pull request changes its dependencies next to a package-lock.json, so there is no lockfile to update.',
+    lockfileInSync: 'package-lock.json already matches package.json: nothing to push.',
+    lockfileBlocked: (reason) => `I can't regenerate the lockfile: ${reason}. I only do it for npm lockfiles from the public registry, without workspaces, overrides or dependencies from URLs, git or files; run \`npm install\` and push it yourself.`,
     committed: (sha, url) => `Pushed [${sha}](${url}).`,
     commitFailed: (reason) => `⚠️ I could not push the change: ${reason}`,
     cannotCommitFork:
@@ -442,6 +452,7 @@ const es: Messages = {
     'too-large': 'El cambio es demasiado grande para hacerlo automáticamente.',
     'file-gone': 'El archivo ya no está en la rama.',
     'commit-failed': 'No se pudo hacer el commit del cambio.',
+    lockfile: 'El arreglo cambia la versión de una dependencia, pero Lyzard no pudo actualizar el lockfile para que coincida (otro gestor de paquetes, un registry privado, workspaces o dependencias que no son versiones del registry), y el cambio solo rompería la instalación: lo hace una persona.',
   },
   fixPr: {
     titleAll: (count) => `Arreglar ${count} hallazgos del informe de Lyzard`,
@@ -510,6 +521,7 @@ const es: Messages = {
     `Preguntá o pedí un cambio: \`${mention} ¿por qué hace falta este lock?\`, \`${mention} renombrá esta función\`. Los cambios se suben como un commit nuevo.`,
     `\`${mention} review\` vuelve a revisar el último commit. Desde la web: marcá "Volver a revisar este pull request" arriba, agregá la etiqueta \`lyzard-review\` o tocá "Revisar de nuevo" en el check de Lyzard.`,
     `\`${mention} fix ci\` analiza el CI que falla y sube un arreglo si la causa está en el código.`,
+    `\`${mention} update lockfile\` regenera package-lock.json después de un cambio de versión de una dependencia en este pull request, así \`npm ci\` vuelve a pasar.`,
     `\`${mention} pause\` / \`${mention} resume\` pausa o reactiva las revisiones automáticas en este pull request.`,
     `\`${mention} aplicá la opción 2\` aplica una de las formas listadas bajo un hallazgo que necesita una persona (en su hilo, o seguido del id del hallazgo acá).`,
     'Marcá una casilla de arriba para aplicar un arreglo. Agregá la etiqueta `lyzard-skip` para saltear un pull request.',
@@ -534,6 +546,9 @@ const es: Messages = {
     reviewQueued: '🔍 Dale: reviso el último commit.',
     ciQueued: '🧪 Dale: analizo el CI que falla.',
     noCiFailures: 'No hay jobs de CI fallando en el último commit.',
+    lockfileNothing: 'Ningún package.json de este pull request cambia sus dependencias al lado de un package-lock.json: no hay lockfile para actualizar.',
+    lockfileInSync: 'package-lock.json ya coincide con package.json: no hay nada para subir.',
+    lockfileBlocked: (reason) => `No puedo regenerar el lockfile: ${reason}. Solo lo hago con lockfiles de npm del registry público, sin workspaces, overrides ni dependencias de URLs, git o archivos; corré \`npm install\` y subilo vos.`,
     committed: (sha, url) => `Subí [${sha}](${url}).`,
     commitFailed: (reason) => `⚠️ No pude subir el cambio: ${reason}`,
     cannotCommitFork:

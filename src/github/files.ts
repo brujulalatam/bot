@@ -40,6 +40,20 @@ export async function getFileText(octokit: Octokit, repo: RepoRef, path: string,
   }
 }
 
+/** Like `getFileText`, but also reads files past the contents API's 1 MB limit, through their blob. */
+export async function getLargeFileText(octokit: Octokit, repo: RepoRef, path: string, ref: string): Promise<string | null> {
+  try {
+    const { data } = await octokit.rest.repos.getContent({ owner: repo.owner, repo: repo.repo, path, ref });
+    if (Array.isArray(data) || data.type !== 'file') return null;
+    if ('content' in data && data.encoding === 'base64' && data.content !== '') return Buffer.from(data.content, 'base64').toString('utf8');
+    const { data: blob } = await octokit.rest.git.getBlob({ owner: repo.owner, repo: repo.repo, file_sha: data.sha });
+    return Buffer.from(blob.content, blob.encoding === 'base64' ? 'base64' : 'utf8').toString('utf8');
+  } catch (error) {
+    if (isStatus(error, 404)) return null;
+    throw error;
+  }
+}
+
 export async function listDirectory(octokit: Octokit, repo: RepoRef, path: string, ref: string): Promise<string[]> {
   try {
     const { data } = await octokit.rest.repos.getContent({ owner: repo.owner, repo: repo.repo, path, ref });
