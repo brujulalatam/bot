@@ -216,8 +216,16 @@ export class StellarStateLedger implements StateLedger {
       throw error;
     }
     prepared.sign(this.writer);
-
-    const sent = await this.server.sendTransaction(prepared);
+    // The hash is known before sending: if the answer to the send is lost, the network may still have
+    // accepted it, so `record` follows this hash (and resends only once it expired) instead of building another.
+    const hash = prepared.hash().toString('hex');
+    let sent;
+    try {
+      sent = await this.server.sendTransaction(prepared);
+    } catch (error) {
+      this.options.logger.warn({ err: error, hash }, 'no answer to a stellar send, following the transaction');
+      return hash;
+    }
     if (sent.status === 'ERROR' || sent.status === 'TRY_AGAIN_LATER') {
       throw new LedgerError(`stellar refused the transaction (${sent.status})`);
     }

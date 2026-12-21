@@ -25,7 +25,11 @@ const isBot = (sender: Sender | null | undefined): boolean => !sender || sender.
 /** Open pull requests whose head is `sha`, in one request instead of listing every open pull request. */
 async function pullRequestsForSha(octokit: Octokit, owner: string, repo: string, sha: string): Promise<number[]> {
   const { data: pulls } = await octokit.rest.repos.listPullRequestsAssociatedWithCommit({ owner, repo, commit_sha: sha, per_page: 100 });
-  return pulls.filter((pull) => pull.state === 'open' && pull.head.sha === sha).map((pull) => pull.number);
+  const associated = pulls.filter((pull) => pull.state === 'open' && pull.head.sha === sha).map((pull) => pull.number);
+  if (associated.length > 0) return associated;
+  // Pull requests from forks are not always associated with the commit in the base repository.
+  const open = await octokit.paginate(octokit.rest.pulls.list, { owner, repo, state: 'open', per_page: 100 });
+  return open.filter((pull) => pull.head.sha === sha).map((pull) => pull.number);
 }
 
 /**
