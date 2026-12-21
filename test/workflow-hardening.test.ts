@@ -67,9 +67,19 @@ describe('hardenWorkflow', () => {
 
   it('leaves permissions to a person when the workflow writes or declares them', async () => {
     const writes = 'on: push\njobs:\n  release:\n    runs-on: ubuntu-latest\n    steps:\n      - uses: actions/checkout@v5\n      - run: git push origin HEAD\n';
-    expect((await hardenWorkflow(writes, ALL, resolver)).skipped).toContainEqual({ kind: 'writes', signal: 'git push' });
+    expect((await hardenWorkflow(writes, ALL, resolver)).skipped).toEqual([
+      { kind: 'writes', change: 'persist-credentials', signal: 'git push' },
+      { kind: 'writes', change: 'permissions', signal: 'git push' },
+    ]);
     const script = writes.replace('run: git push origin HEAD', 'uses: actions/github-script@v7');
-    expect((await hardenWorkflow(script, ALL, resolver)).skipped).toContainEqual({ kind: 'writes', signal: 'actions/github-script' });
+    expect((await hardenWorkflow(script, ALL, resolver)).skipped).toContainEqual({ kind: 'writes', change: 'permissions', signal: 'actions/github-script' });
+    // A job that calls a reusable workflow: it cannot get more than the caller grants.
+    const reusable = 'on: push\njobs:\n  call:\n    uses: ./.github/workflows/release.yml\n';
+    expect((await hardenWorkflow(reusable, ALL, resolver)).skipped).toContainEqual({
+      kind: 'writes',
+      change: 'permissions',
+      signal: './.github/workflows/release.yml',
+    });
     const declared = writes.replace('    runs-on', '    permissions:\n      contents: write\n    runs-on');
     const result = await hardenWorkflow(declared, { permissions: true, pin: false, persistCredentials: false }, resolver);
     expect(result).toEqual({ content: declared, applied: [], skipped: [{ kind: 'permissions-declared' }] });

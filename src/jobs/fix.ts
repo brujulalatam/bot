@@ -67,7 +67,9 @@ function hardeningSummary(m: Messages, result: HardeningResult): string {
         skip.kind === 'not-a-tag'
           ? m.hardening.notTag(skip.action)
           : skip.kind === 'writes'
-            ? m.hardening.writes(skip.signal)
+            ? skip.change === 'permissions'
+              ? m.hardening.writes(skip.signal)
+              : m.hardening.writesPersist(skip.signal)
             : skip.kind === 'permissions-declared'
               ? m.hardening.declared
               : skip.kind === 'checkout-set'
@@ -376,7 +378,10 @@ export async function runFixJob(octokit: Octokit, deps: AppDeps, installationId:
         const head = `${item.summary}\n\n${m.hardening.applyByHand}\n\n`;
         const budget = NOTE_LIMIT - m.fixProblem['workflows-permission'].length - 2 - head.length;
         const diff = unifiedDiff(item.finding.path, item.before, item.after);
-        const block = diff ? fittedDiff(diff, budget) : '';
+        // Not a diff that quotes a credential from the workflow (the note is stored and shown), nor
+        // one with a line the dashboard would read as the end of its code block.
+        const showable = diff !== null && redactSecrets(diff) === diff && !/^\s*```/m.test(diff);
+        const block = showable ? fittedDiff(diff, budget) : '';
         record({ findingId: item.finding.id, status: 'human', note: '', problem: 'workflows-permission', detail: block ? `${head}${block}` : item.summary });
       }
     }

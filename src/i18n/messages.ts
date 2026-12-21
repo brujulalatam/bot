@@ -83,6 +83,7 @@ export interface Messages {
     left: (items: string[]) => string;
     notTag: (action: string) => string;
     writes: (signal: string) => string;
+    writesPersist: (signal: string) => string;
     declared: string;
     checkoutSet: string;
     unparsed: string;
@@ -262,6 +263,7 @@ const en: Messages = {
     left: (items) => `Left to a person: ${items.join('; ')}.`,
     notTag: (action) => `\`${action}\` is a branch, not a tag: pin it to a commit by hand (some actions read their ref, like a toolchain name)`,
     writes: (signal) => `the permissions, because the workflow looks like it writes (\`${signal}\`): declare only the ones it needs`,
+    writesPersist: (signal) => `\`persist-credentials\`, because a later step looks like it uses the checkout's credentials (\`${signal}\`)`,
     declared: 'the permissions, because they are already declared: review them',
     checkoutSet: 'a checkout that already sets `persist-credentials`',
     unparsed: 'part of the workflow Lyzard could not read safely',
@@ -495,6 +497,7 @@ const es: Messages = {
     left: (items) => `Queda para una persona: ${items.join('; ')}.`,
     notTag: (action) => `\`${action}\` es una rama, no un tag: fijalo a un commit a mano (algunas actions leen su ref, como el nombre de un toolchain)`,
     writes: (signal) => `los permisos, porque el workflow parece escribir (\`${signal}\`): declará solo los que necesita`,
+    writesPersist: (signal) => `\`persist-credentials\`, porque un paso posterior parece usar las credenciales del checkout (\`${signal}\`)`,
     declared: 'los permisos, porque ya están declarados: revisalos',
     checkoutSet: 'un checkout que ya define `persist-credentials`',
     unparsed: 'una parte del workflow que Lyzard no pudo leer con seguridad',

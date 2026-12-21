@@ -358,6 +358,26 @@ describe('report fix job', () => {
       expect(note).toContain(`+      - uses: actions/checkout@${CHECKOUT_SHA} # v5`);
       expect(note.length).toBeLessThanOrEqual(2000);
     });
+
+    it('leave the diff out of the note when it would quote a credential from the workflow', async () => {
+      const token = `ghp_${'A1b2C3d4E5'.repeat(4)}`;
+      // Right above `jobs:`, where `permissions` goes in: inside the diff's context.
+      const leaky = workflow.replace('jobs:', `env:\n  TOKEN: ${token}\njobs:`);
+      const repo = fakeRepo({ ...files, '.github/workflows/ci.yml': leaky });
+      withTags(repo);
+      repo.gh
+        .override('PATCH /repos/acme/app/git/refs/*', () => new FakeStatus(403, 'Resource not accessible by integration'))
+        .on('DELETE /repos/acme/app/git/refs/*', () => ({}));
+      deps = testDeps(fakeLlm({}));
+      const subject = report([ciFinding]);
+      await runFixJob(repo.gh.octokit(), deps, 99, fixOf(subject, 'finding', ['w1']), subject);
+
+      const outcome = deps.fixes.saved.at(-1)!.outcomes[0]!;
+      expect(outcome.status).toBe('human');
+      expect(outcome.note).toContain('**Workflows (write)**');
+      expect(outcome.note).not.toContain('```');
+      expect(outcome.note).not.toContain(token);
+    });
   });
 
   it('fixes all findings it can, says why for the rest, in the report\'s language', async () => {

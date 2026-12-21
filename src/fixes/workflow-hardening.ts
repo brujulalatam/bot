@@ -71,7 +71,8 @@ export type HardeningStep =
 
 export type HardeningSkip =
   | { kind: 'not-a-tag'; action: string }
-  | { kind: 'writes'; signal: string }
+  /** Left because the workflow looks like it writes: removing the change's access would break it. */
+  | { kind: 'writes'; change: 'permissions' | 'persist-credentials'; signal: string }
   | { kind: 'permissions-declared' }
   | { kind: 'checkout-set' }
   | { kind: 'unparsed' };
@@ -192,7 +193,7 @@ export async function hardenWorkflow(text: string, wanted: Hardening, resolveTag
   }
 
   const writes = wanted.persistCredentials ? writeSignal(text, located.uses.map((node) => String(node.value))) : null;
-  if (writes) skipped.push({ kind: 'writes', signal: writes });
+  if (writes) skipped.push({ kind: 'writes', change: 'persist-credentials', signal: writes });
   if (wanted.persistCredentials && !writes) {
     let count = 0;
     for (const step of located.checkouts) {
@@ -232,7 +233,7 @@ export async function hardenWorkflow(text: string, wanted: Hardening, resolveTag
     if (located.root.has('permissions') || located.jobs.some((job) => job.has('permissions'))) {
       skipped.push({ kind: 'permissions-declared' });
     } else if (signal) {
-      skipped.push({ kind: 'writes', signal });
+      skipped.push({ kind: 'writes', change: 'permissions', signal });
     } else if (!jobsRange || column(text, jobsRange[0]) !== 0) {
       skipped.push({ kind: 'unparsed' });
     } else {
