@@ -94,6 +94,7 @@ const WRITE_ACTIONS = [
   'changesets/action', 'release-drafter/', 'peaceiris/actions-gh-pages', 'JamesIves/github-pages-deploy-action', 'github/codeql-action',
   'aws-actions/configure-aws-credentials', 'azure/login', 'docker/login-action', 'marocchino/sticky-pull-request-comment',
   'thollander/actions-comment-pull-request', 'dependabot/fetch-metadata', 'cycjimmy/semantic-release-action', 'pypa/gh-action-pypi-publish',
+  'dorny/', 'reviewdog/', 'mikepenz/', 'EnricoMi/', 'super-linter/', 'github/super-linter', 'LouisBrunner/checks-action', 'actions/download-artifact',
 ];
 const WRITE_TEXT =
   /\bgit\s+(?:push|fetch|pull|ls-remote|lfs|submodule)\b|\bgh\s+(?:pr|release|issue|api|workflow|label|repo|secret|variable)\b|\b(?:npm|pnpm|yarn|cargo|gem)\s+publish\b|\bdocker\s+push\b|--push\b|\btwine\s+upload\b|\bsecrets\.GITHUB_TOKEN\b|\bgithub\.token\b|\bid-token\b|\b(?:semantic-release|release-it|goreleaser)\b|\blerna\s+(?:publish|version)\b|\bcargo\s+release\b|\bchangeset\s+publish\b/i;
@@ -260,7 +261,7 @@ const isObject = (value: unknown): value is Record<string, Json> => value !== nu
 function unpin(before: Json | undefined, after: Json | undefined): Json | undefined {
   if (typeof before !== 'string' || typeof after !== 'string' || before === after) return after;
   const pinned = /^(.+)@([0-9a-f]{40})$/.exec(after);
-  const original = /^(.+)@([^@]+)$/.exec(before);
+  const original = /^(.+)@(?![0-9a-f]{40}$)([^@]+)$/.exec(before);
   return pinned && original && pinned[1] === original[1] ? before : after;
 }
 
