@@ -14,13 +14,14 @@ README.md for features and setup.
 - `src/worker/` — `JobWorker` (long poll, lease heartbeats, retries, graceful stop), `WorkerService` (startup,
   worker registry heartbeat) and `HealthBeacon` (heartbeat file for `src/healthcheck.ts`).
 - `src/backend/` — `BackendClient` for `/v1/bot/*` (bearer `BOT_API_KEY`, retries on network errors, 5xx and 429)
-  and the backend-backed stores: project reports, routing memory, daily spend, throttles, pull request statuses,
+  and the backend-backed stores: project reports, report fixes, routing memory, daily spend, throttles, pull request statuses,
   and the job enqueuer with per-delivery dedupe keys.
 - `src/app/` — dependency bag (`deps.ts`), webhook handlers (`handlers.ts`: a delivery becomes per-PR jobs) and
   the job dispatcher (`dispatch.ts`: job type → job function, transient-error classification).
 - `src/jobs/` — the job catalog (`catalog.ts`: types, payload schemas, serial and coalesce keys) and the jobs:
   `review`, `ci`, `mention` (chat/commands), `actions` (dashboard checkboxes), `request` (manual review
-  requests), `project` (whole-project review of a branch), `merge` (opt-in automatic merge once the review and
+  requests), `project` (whole-project review of a branch), `fix` (fixes findings of a finished report in a pull
+  request), `merge` (opt-in automatic merge once the review and
   checks are clean), `branches` (opt-in deletion of merged branches, on merge and in the backend's periodic sweep),
   `prune` (drops stale dashboard action statuses).
 - `src/review/`, `src/ci/`, `src/chat/` — GitHub-independent engines: prompt building, Claude call, output
@@ -28,6 +29,9 @@ README.md for features and setup.
 - `src/project/` — whole-project reviews: file selection (`collect.ts`), engine (single pass or parts +
   synthesis), schema, and the report type with its digest and ledger key (`store.ts`; reports live in the
   backend).
+- `src/fix/` — report fixes: the fix type and store (`store.ts`; fixes live in the backend) and the engine
+  (`engine.ts`: parts by finding file plus the files they depend on, prompt, and per-finding edit checks: safe
+  paths, no `.github/`, only files the request showed, edits that apply in order, no credentials).
 - `src/dashboard/` — the single dashboard comment: render, signed state, checkbox actions, store (records on the
   ledger, writes the comment, then sends a `PullStatus` summary to the backend).
 - `src/github/` — thin Octokit helpers (files, commits via the Git Data API, checks, threads) and `github-app.ts`

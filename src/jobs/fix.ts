@@ -1,0 +1,260 @@
+import type { AppDeps } from '@/app/deps';
+import { routePreferences } from '@/config/repo-config';
+import { redactSecrets, sanitizeModelText, truncate } from '@/core/text';
+import type { SearchReplaceEdit } from '@/diff/edits';
+import { type FixPartInput, type PlannedOutcome, orderFindings, planParts, runFixPart } from '@/fix/engine';
+import type { FixOutcome, FixOutcomeStatus, ReportFix } from '@/fix/store';
+import { CommitError, commitChanges } from '@/github/commit';
+import { looksBinary } from '@/github/files';
+import { loadRepoContext } from '@/github/repo-context';
+import { type Octokit, isStatus } from '@/github/types';
+import { type Messages, messagesFor } from '@/i18n/messages';
+import { reviewJob } from '@/jobs/catalog';
+import { projectGraph } from '@/jobs/project';
+import { describeLlmError, type Usage } from '@/llm/client';
+import { editsToChanges } from '@/fixes/changes';
+import { type ProjectFinding, sumUsage } from '@/project/engine';
+import type { ProjectReport } from '@/project/store';
+import { createSensitivityCheck } from '@/routing/signals';
+
+/** Attempts at the final save: a paid fix (and maybe an open pull request) must not be lost to a hiccup. */
+const FINAL_SAVE_ATTEMPTS = 3;
+const SECTION_ORDER: FixOutcomeStatus[] = ['fixed', 'human', 'not-a-problem', 'failed'];
+
+const sleep = (ms: number): Promise<void> => new Promise((resolve) => setTimeout(resolve, ms));
+
+function failureMessage(error: unknown): string {
+  if (isStatus(error, 404)) return 'GitHub could not find the branch or the repository (was it renamed or deleted?)';
+  if (isStatus(error, 403)) return 'GitHub refused access to the repository';
+  if (isStatus(error, 422)) return 'GitHub refused to create the branch or the pull request';
+  if (error instanceof Error && error.name === 'FixError') return error.message;
+  return describeLlmError(error);
+}
+
+class FixError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = 'FixError';
+  }
+}
+
+/** Inline code that stays inline whatever the text holds. */
+const code = (text: string): string => `\`${text.replace(/[`\r\n]/g, ' ')}\``;
+
+/** Text the model wrote (titles, notes), made safe to post on GitHub. */
+const modelText = (text: string): string => sanitizeModelText(text).replace(/\s*\n\s*/g, ' ').trim();
+
+export function fixBranchName(fix: Pick<ReportFix, 'id'>): string {
+  return `lyzard/fix-${fix.id.replace(/[^0-9A-Za-z-]/g, '')}`;
+}
+
+export function fixCommitMessage(finding: ProjectFinding, report: Pick<ProjectReport, 'id'>): string {
+  const title = truncate(redactSecrets(finding.title).replace(/\s+/g, ' ').trim(), 100);
+  return `${title}\n\nLyzard report ${report.id}, finding ${finding.id}.`;
+}
+
+/** The pull request's description: what was fixed, left to a person or not changed, finding by finding. */
+export function fixPullBody(m: Messages, report: ProjectReport, fix: ReportFix, sha: string, findings: Map<string, ProjectFinding>): string {
+  const lines = [m.fixPr.intro(report.branch, sha.slice(0, 7), fix.requestedBy)];
+  for (const status of SECTION_ORDER) {
+    const outcomes = fix.outcomes.filter((outcome) => outcome.status === status);
+    if (outcomes.length === 0) continue;
+    lines.push('', `### ${m.fixPr.sections[status]} (${outcomes.length})`, '');
+    for (const outcome of outcomes) {
+      const finding = findings.get(outcome.findingId);
+      if (!finding) continue;
+      const where = `${code(finding.path)} ${m.fixPr.line(finding.startLine, finding.endLine)}`;
+      lines.push(`- ${m.severity[finding.severity]} · **${modelText(finding.title)}** · ${where}`);
+      if (outcome.note) lines.push(`  ${modelText(outcome.note)}`);
+    }
+  }
+  lines.push('', m.fixPr.commits, '', '<sub>🦎 Lyzard</sub>');
+  return lines.join('\n');
+}
+
+/**
+ * Fixes findings of a finished project report: reads the files at the branch head, asks for each
+ * finding's edits (in parts for big requests, through the model router), keeps only edits that apply,
+ * commits them on a new branch (one commit per finding) and opens a pull request against the report's
+ * branch with the hold label, so a person merges it after Lyzard's own review.
+ */
+export async function runFixJob(octokit: Octokit, deps: AppDeps, installationId: number, fix: ReportFix, report: ProjectReport): Promise<void> {
+  const repo = { owner: report.owner, repo: report.repo };
+  const log = deps.logger.child({ repo: `${repo.owner}/${repo.repo}`, job: 'fix', fix: fix.id, report: report.id });
+  const m = messagesFor(fix.language);
+  const outcomes = new Map<string, FixOutcome>();
+  const ordered = (): FixOutcome[] => fix.findingIds.flatMap((id) => (outcomes.has(id) ? [outcomes.get(id)!] : []));
+  const record = (planned: PlannedOutcome): void => {
+    outcomes.set(planned.findingId, {
+      findingId: planned.findingId,
+      status: planned.status,
+      note: planned.problem ? m.fixProblem[planned.problem] : truncate(modelText(planned.note), 600),
+    });
+  };
+
+  // Progress saves go one after another and are not awaited; the final one is, and is retried.
+  let saving: Promise<void> = Promise.resolve();
+  const update = (changes: Partial<ReportFix>): void => {
+    Object.assign(fix, changes);
+    const snapshot = structuredClone(fix);
+    saving = saving.then(() => deps.fixes.save(snapshot)).catch((error: unknown) => log.warn({ err: error }, 'could not save the fix'));
+  };
+  const finish = async (changes: Partial<ReportFix>): Promise<void> => {
+    Object.assign(fix, changes, { outcomes: ordered(), progress: null, finishedAt: new Date().toISOString() });
+    await saving;
+    for (let attempt = 1; ; attempt += 1) {
+      try {
+        await deps.fixes.save(structuredClone(fix));
+        return;
+      } catch (error) {
+        if (attempt >= FINAL_SAVE_ATTEMPTS) throw error;
+        log.warn({ err: error, attempt }, 'could not save the finished fix; retrying');
+        await sleep(2000 * attempt);
+      }
+    }
+  };
+
+  try {
+    update({ status: 'running', error: null });
+    const result = report.result;
+    if (report.status !== 'done' || !result) throw new FixError('The report is not finished.');
+    const { data: info } = await octokit.rest.repos.get(repo);
+    const { data: branch } = await octokit.rest.repos.getBranch({ ...repo, branch: report.branch });
+    const headSha = branch.commit.sha;
+    const context = await loadRepoContext(octokit, repo, info.default_branch);
+    const { data: tree } = await octokit.rest.git.getTree({ ...repo, tree_sha: headSha, recursive: 'true' });
+    const blobs = new Map(tree.tree.flatMap((entry) => (entry.type === 'blob' && entry.path && entry.sha ? [[entry.path, { sha: entry.sha, size: entry.size ?? 0 }] as const] : [])));
+    const existing = new Set(blobs.keys());
+
+    const wanted = new Set(fix.findingIds);
+    const byId = new Map(result.findings.map((finding) => [finding.id, finding]));
+    const findings = orderFindings(result.findings.filter((finding) => wanted.has(finding.id)));
+    const present = findings.filter((finding) => {
+      if (existing.has(finding.path)) return true;
+      record({ findingId: finding.id, status: 'failed', note: '', problem: 'file-gone' });
+      return false;
+    });
+
+    const graph = await projectGraph(octokit, deps, repo, headSha, context.config, log);
+    const loaded = new Map<string, string | null>();
+    const read = async (path: string): Promise<string | null> => {
+      if (loaded.has(path)) return loaded.get(path)!;
+      let text = graph?.loaded.contents.get(path) ?? null;
+      const blob = blobs.get(path);
+      if (text === null && blob) {
+        const { data } = await octokit.rest.git.getBlob({ ...repo, file_sha: blob.sha });
+        text = Buffer.from(data.content, data.encoding === 'base64' ? 'base64' : 'utf8').toString('utf8');
+      }
+      const usable = text !== null && !looksBinary(text) ? text : null;
+      loaded.set(path, usable);
+      return usable;
+    };
+    const related = (path: string): string[] => (graph ? [...graph.loaded.graph.dependencies(path), ...graph.loaded.graph.dependents(path)] : []);
+    const { parts, tooLarge } = planParts(present, (path) => blobs.get(path)?.size ?? 0, related);
+    tooLarge.forEach((finding) => record({ findingId: finding.id, status: 'failed', note: '', problem: 'too-large' }));
+    update({ outcomes: ordered() });
+
+    const sensitive = createSensitivityCheck(context.config.routing.sensitive_paths);
+    const scope = `${repo.owner}/${repo.repo}`.toLowerCase();
+    let working = new Map<string, string>();
+    const usages: Usage[] = [];
+    const changes: Array<{ finding: ProjectFinding; edits: SearchReplaceEdit[] }> = [];
+    for (const [index, part] of parts.entries()) {
+      update({ progress: { part: index + 1, parts: parts.length } });
+      const shown = new Map<string, string>();
+      for (const path of part.paths) {
+        const text = working.get(path) ?? (await read(path));
+        if (text !== null) shown.set(path, text);
+      }
+      const readable = part.findings.filter((finding) => {
+        if (shown.has(finding.path)) return true;
+        record({ findingId: finding.id, status: 'failed', note: '', problem: 'unseen-file' });
+        return false;
+      });
+      if (readable.length === 0) continue;
+      for (const [path, text] of shown) if (!working.has(path)) working.set(path, text);
+      const input: FixPartInput = {
+        repository: `${repo.owner}/${repo.repo}`,
+        branch: report.branch,
+        headSha,
+        reviewedSha: report.sha,
+        findings: readable,
+        files: shown,
+        tree: [...existing],
+        rules: context.rules,
+        docs: context.docs,
+        language: fix.language,
+      };
+      const before = working;
+      const { result: run, usage } = await deps.router.run(
+        scope,
+        {
+          task: 'chat',
+          changeRequest: true,
+          writesCode: true,
+          files: shown.size,
+          codeFiles: shown.size,
+          changedLines: 0,
+          sensitiveFiles: [...shown.keys()].filter(sensitive).length,
+          contextChars: [...shown.values()].reduce((total, text) => total + text.length, 0),
+        },
+        routePreferences(context.config, 'chat'),
+        {
+          attempt: (choice) => runFixPart(deps.llm, input, existing, before, choice),
+          usageOf: (answer) => answer.usage,
+          check: (answer) => (answer.invalid > 0 ? `${answer.invalid} fix(es) did not apply to the code` : null),
+        },
+      );
+      usages.push(usage);
+      working = run.working;
+      run.outcomes.forEach(record);
+      changes.push(...run.changes);
+      update({ usage: sumUsage(usages), outcomes: ordered() });
+    }
+
+    if (changes.length === 0) {
+      log.info({ outcomes: fix.outcomes.length }, 'nothing to commit');
+      await finish({ status: 'done', pull: null });
+      return;
+    }
+
+    const branchName = fixBranchName(fix);
+    await octokit.rest.git.createRef({ ...repo, ref: `refs/heads/${branchName}`, sha: headSha });
+    let committed = 0;
+    for (const { finding, edits } of changes) {
+      try {
+        await commitChanges(octokit, repo, branchName, editsToChanges(edits), fixCommitMessage(finding, report));
+        committed += 1;
+      } catch (error) {
+        if (!(error instanceof CommitError)) throw error;
+        log.warn({ err: error, finding: finding.id }, 'could not commit a fix');
+        record({ findingId: finding.id, status: 'failed', note: '', problem: 'commit-failed' });
+      }
+    }
+    if (committed === 0) {
+      await octokit.rest.git.deleteRef({ ...repo, ref: `heads/${branchName}` }).catch(() => undefined);
+      await finish({ status: 'done', pull: null });
+      return;
+    }
+
+    fix.outcomes = ordered();
+    const single = fix.scope === 'finding' ? byId.get(fix.findingIds[0]!) : undefined;
+    const title = single ? truncate(modelText(single.title), 120) : m.fixPr.titleAll(committed);
+    const { data: pull } = await octokit.rest.pulls.create({
+      ...repo,
+      head: branchName,
+      base: report.branch,
+      title,
+      body: fixPullBody(m, report, fix, report.sha ?? headSha, byId),
+    });
+    await octokit.rest.issues
+      .addLabels({ ...repo, issue_number: pull.number, labels: [context.config.merge.hold_label] })
+      .catch((error: unknown) => log.warn({ err: error }, 'could not add the hold label'));
+    await deps.jobs.enqueue(reviewJob(installationId, { ...repo, number: pull.number }));
+    log.info({ pull: pull.number, fixed: committed, costUsd: fix.usage?.costUsd ?? 0 }, 'fix pull request opened');
+    await finish({ status: 'done', pull: { number: pull.number, url: pull.html_url, branch: branchName } });
+  } catch (error) {
+    log.error({ err: error }, 'fix failed');
+    await finish({ status: 'failed', error: failureMessage(error) });
+  }
+}

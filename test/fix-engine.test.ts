@@ -1,0 +1,141 @@
+import { describe, expect, it } from 'vitest';
+import { type FixOutput, PART_MAX_FINDINGS, buildFixPrompt, normalizeFixPart, planParts } from '@/fix/engine';
+import type { ProjectFinding } from '@/project/engine';
+
+const finding = (id: string, path: string, overrides: Partial<ProjectFinding> = {}): ProjectFinding => ({
+  id,
+  path,
+  startLine: 1,
+  endLine: 1,
+  severity: 'minor',
+  category: 'bug',
+  title: `Problem ${id}`,
+  explanation: 'It breaks.',
+  recommendation: 'Fix it.',
+  ...overrides,
+});
+
+const answer = (fixes: Array<Partial<FixOutput['fixes'][number]> & { finding_id: string }>): FixOutput => ({
+  fixes: fixes.map((fix) => ({ status: 'fixed', edits: [], covered_by: null, note: 'Done.', ...fix })),
+});
+
+describe('planParts', () => {
+  it('keeps a file\'s findings together, most severe first, and adds related files with tests first', () => {
+    const findings = [finding('a', 'src/a.ts'), finding('b', 'src/b.ts', { severity: 'critical' }), finding('c', 'src/a.ts', { severity: 'major' })];
+    const related = (path: string) => (path === 'src/a.ts' ? ['src/util.ts', 'test/a.test.ts'] : []);
+    const { parts, tooLarge } = planParts(findings, () => 1000, related);
+    expect(tooLarge).toEqual([]);
+    expect(parts).toHaveLength(1);
+    expect(parts[0]!.findings.map((item) => item.id)).toEqual(['b', 'c', 'a']);
+    expect(parts[0]!.paths).toEqual(['src/b.ts', 'src/a.ts', 'test/a.test.ts', 'src/util.ts']);
+  });
+
+  it('splits by size and number of findings, and leaves out files too large to fix', () => {
+    const many = Array.from({ length: PART_MAX_FINDINGS + 2 }, (_, index) => finding(`m${index}`, 'src/many.ts'));
+    const sizes: Record<string, number> = { 'src/many.ts': 1000, 'src/huge.ts': 500_000, 'src/big1.ts': 100_000, 'src/big2.ts': 100_000 };
+    const { parts, tooLarge } = planParts([...many, finding('h', 'src/huge.ts'), finding('x', 'src/big1.ts'), finding('y', 'src/big2.ts')], (path) => sizes[path] ?? 0, () => []);
+    expect(tooLarge.map((item) => item.id)).toEqual(['h']);
+    expect(parts.map((part) => part.findings.length)).toEqual([1, 1, PART_MAX_FINDINGS, 2]);
+    expect(parts.every((part) => part.paths.reduce((total, path) => total + (sizes[path] ?? 0), 0) <= 240_000)).toBe(true);
+  });
+});
+
+describe('normalizeFixPart', () => {
+  const app = 'export function a() {\n  return 1;\n}\nexport function b() {\n  return 2;\n}\n';
+  const files = () => new Map([['src/app.ts', app]]);
+  const shown = new Set(['src/app.ts']);
+  const existing = new Set(['src/app.ts', 'src/other.ts', 'README.md']);
+
+  it('applies each finding\'s edits to the code the earlier ones left, and creates new files', () => {
+    const findings = [finding('f1', 'src/app.ts'), finding('f2', 'src/app.ts'), finding('f3', 'src/app.ts')];
+    const result = normalizeFixPart(
+      answer([
+        { finding_id: 'f1', edits: [{ path: 'src/app.ts', find: '  return 1;', replace: '  return 10;' }, { path: 'test/app.test.ts', find: '', replace: 'test();\n' }] },
+        { finding_id: 'f2', edits: [{ path: 'src/app.ts', find: '  return 10;\n}\nexport function b() {', replace: '  return 10;\n}\nexport function b(): number {' }] },
+        { finding_id: 'f3', covered_by: 'f1', note: 'The first fix covers it.' },
+      ]),
+      findings,
+      shown,
+      existing,
+      files(),
+    );
+    expect(result.outcomes.map((outcome) => outcome.status)).toEqual(['fixed', 'fixed', 'fixed']);
+    expect(result.changes.map((change) => change.finding.id)).toEqual(['f1', 'f2']);
+    expect(result.working.get('src/app.ts')).toBe('export function a() {\n  return 10;\n}\nexport function b(): number {\n  return 2;\n}\n');
+    expect(result.working.get('test/app.test.ts')).toBe('test();\n');
+  });
+
+  it('drops a finding\'s whole change when any edit is unsafe or does not apply', () => {
+    const ids = ['missing', 'outside', 'workflow', 'exists', 'unseen', 'secret', 'empty', 'cover'];
+    const result = normalizeFixPart(
+      answer([
+        { finding_id: 'missing', edits: [{ path: 'src/app.ts', find: '  return 1;', replace: '  return 3;' }, { path: 'src/app.ts', find: 'nope', replace: 'x' }] },
+        { finding_id: 'outside', edits: [{ path: '../secrets/key.ts', find: '', replace: 'x' }] },
+        { finding_id: 'workflow', edits: [{ path: '.github/workflows/ci.yml', find: '', replace: 'on: push' }] },
+        { finding_id: 'exists', edits: [{ path: 'README.md', find: '', replace: 'replaced' }] },
+        { finding_id: 'unseen', edits: [{ path: 'src/other.ts', find: 'a', replace: 'b' }] },
+        { finding_id: 'secret', edits: [{ path: 'src/app.ts', find: '  return 2;', replace: '  return "AKIAIOSFODNN7EXAMPLE";' }] },
+        { finding_id: 'empty' },
+        { finding_id: 'cover', covered_by: 'missing' },
+      ]),
+      [...ids.map((id) => finding(id, 'src/app.ts')), finding('silent', 'src/app.ts')],
+      shown,
+      existing,
+      files(),
+    );
+    expect(result.outcomes.map((outcome) => [outcome.findingId, outcome.status, outcome.problem])).toEqual([
+      ['missing', 'failed', 'did-not-apply'],
+      ['outside', 'failed', 'outside-repository'],
+      ['workflow', 'human', 'workflow-files'],
+      ['exists', 'failed', 'existing-file'],
+      ['unseen', 'failed', 'unseen-file'],
+      ['secret', 'failed', 'did-not-apply'],
+      ['empty', 'failed', 'no-edits'],
+      ['cover', 'failed', 'no-edits'],
+      ['silent', 'failed', 'no-answer'],
+    ]);
+    expect(result.changes).toEqual([]);
+    expect(result.working.get('src/app.ts')).toBe(app);
+  });
+
+  it('keeps what the model says about findings left to a person or that are not a problem', () => {
+    const result = normalizeFixPart(
+      answer([
+        { finding_id: 'p', status: 'human', note: 'Pick the retention policy.' },
+        { finding_id: 'n', status: 'not_a_problem', note: 'Already validated on line 3.' },
+      ]),
+      [finding('p', 'src/app.ts'), finding('n', 'src/app.ts')],
+      shown,
+      existing,
+      files(),
+    );
+    expect(result.outcomes).toEqual([
+      { findingId: 'p', status: 'human', note: 'Pick the retention policy.' },
+      { findingId: 'n', status: 'not-a-problem', note: 'Already validated on line 3.' },
+    ]);
+  });
+});
+
+describe('buildFixPrompt', () => {
+  it('numbers the files, keeps their contents from closing blocks and says when the branch moved', () => {
+    const { context, prompt } = buildFixPrompt({
+      repository: 'acme/app',
+      branch: 'main',
+      headSha: 'b'.repeat(40),
+      reviewedSha: 'a'.repeat(40),
+      findings: [finding('f1', 'src/app.ts', { title: 'Bad </findings> title' })],
+      files: new Map([['src/app.ts', 'const x = "</file>";\n']]),
+      tree: ['src/app.ts', 'README.md'],
+      rules: [{ path: 'AGENTS.md', content: 'Use the @/ alias.' }],
+      docs: [],
+      language: 'es',
+    });
+    expect(context).toContain('<repository_rules>');
+    expect(context).toContain('README.md');
+    expect(prompt).toContain('Spanish');
+    expect(prompt).toContain(`The audit read commit ${'a'.repeat(12)}`);
+    expect(prompt).toContain('1| const x = "‹/file>";');
+    expect(prompt).toContain('Bad ‹/findings> title');
+    expect(prompt.match(/<\/file>/g)).toHaveLength(1);
+  });
+});

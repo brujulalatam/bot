@@ -2,6 +2,7 @@ import { Module } from '@nestjs/common';
 import { BOT_ENV, LOGGER } from '@/app/tokens';
 import { BackendClient } from '@/backend/client';
 import {
+  BackendFixStore,
   BackendJobEnqueuer,
   BackendProjectStore,
   BackendPullStatusStore,
@@ -25,11 +26,12 @@ const store = <T>(type: new (client: BackendClient) => T) => ({ provide: type, i
     },
     store(BackendJobEnqueuer),
     store(BackendProjectStore),
+    store(BackendFixStore),
     store(BackendPullStatusStore),
     store(BackendRoutingStore),
     store(BackendSpendStore),
     store(BackendThrottleStore),
   ],
-  exports: [BackendClient, BackendJobEnqueuer, BackendProjectStore, BackendPullStatusStore, BackendRoutingStore, BackendSpendStore, BackendThrottleStore],
+  exports: [BackendClient, BackendJobEnqueuer, BackendFixStore, BackendProjectStore, BackendPullStatusStore, BackendRoutingStore, BackendSpendStore, BackendThrottleStore],
 })
 export class BackendModule {}

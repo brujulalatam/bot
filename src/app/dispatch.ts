@@ -11,6 +11,7 @@ import { analyzeCiFailures } from '@/jobs/ci';
 import { autoMerge } from '@/jobs/merge';
 import { handleMention } from '@/jobs/mention';
 import { runDashboardActions } from '@/jobs/actions';
+import { runFixJob } from '@/jobs/fix';
 import { runProjectJob } from '@/jobs/project';
 import { ensureReviewLabels, requestManualReview } from '@/jobs/request';
 import { reviewPullRequest } from '@/jobs/review';
@@ -105,6 +106,16 @@ export async function dispatchJob(job: LeasedJob, github: GitHubApp, deps: AppDe
         return;
       }
       await runProjectJob(await github.getInstallationOctokit(installationId), deps, deps.projects, report);
+      return;
+    }
+    case JOB.fix: {
+      const { installationId, fixId } = parsePayload(JOB.fix, job.payload);
+      const found = await deps.fixes.get(fixId);
+      if (!found || (found.fix.status !== 'queued' && found.fix.status !== 'running')) {
+        deps.logger.warn({ fix: fixId, status: found?.fix.status ?? null }, 'report fix is gone or finished; skipping it');
+        return;
+      }
+      await runFixJob(await github.getInstallationOctokit(installationId), deps, installationId, found.fix, found.report);
       return;
     }
     case JOB.sweepBranches:

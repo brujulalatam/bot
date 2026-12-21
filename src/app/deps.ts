@@ -5,6 +5,7 @@ import type { RenderOptions } from '@/dashboard/render';
 import type { RepoConfig } from '@/config/repo-config';
 import type { Octokit, PrRef } from '@/github/types';
 import type { SymbolCache } from '@/graph/cache';
+import type { FixStore } from '@/fix/store';
 import type { ThrottleStore } from '@/jobs/branches';
 import type { StateLedger } from '@/ledger/types';
 import type { LlmClient } from '@/llm/client';
@@ -23,6 +24,8 @@ export interface AppDeps {
   jobs: JobEnqueuer;
   /** Whole-project reports, kept by the backend. */
   projects: ProjectReportStore;
+  /** Fixes of report findings asked for from the dashboard, kept by the backend. */
+  fixes: FixStore;
   /** "At most once a day" marks of the merged branch sweep, kept by the backend. */
   throttles: ThrottleStore;
   /** Where a summary of each saved dashboard goes (the backend, for the dashboard app). */

@@ -4,6 +4,7 @@ import type { EnqueueRequest } from '@/backend/types';
 import type { DailySpend, SpendStore } from '@/core/budget';
 import type { PullStatus, PullStatusStore } from '@/dashboard/store';
 import type { ThrottleStore } from '@/jobs/branches';
+import type { FixStore, ReportFix } from '@/fix/store';
 import type { ProjectReport, ProjectReportStore } from '@/project/store';
 import type { RoutingStore, ScopeStats, StoredScope } from '@/routing/memory';
 
@@ -23,6 +24,18 @@ export class BackendProjectStore implements ProjectReportStore {
 
   save(report: ProjectReport, ledgerKey?: string): Promise<void> {
     return this.client.saveReport(report, ledgerKey);
+  }
+}
+
+export class BackendFixStore implements FixStore {
+  constructor(private readonly client: BackendClient) {}
+
+  get(id: string): Promise<{ fix: ReportFix; report: ProjectReport } | null> {
+    return this.client.getFix(id);
+  }
+
+  save(fix: ReportFix): Promise<void> {
+    return this.client.saveFix(fix);
   }
 }
 

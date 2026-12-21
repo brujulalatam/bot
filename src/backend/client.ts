@@ -2,6 +2,7 @@ import type { Logger } from '@/core/logger';
 import type { EnqueueRequest, EnqueueResult, LeasedJob, WorkerInfo } from '@/backend/types';
 import type { DailySpend } from '@/core/budget';
 import type { PullStatus } from '@/dashboard/store';
+import type { ReportFix } from '@/fix/store';
 import type { ProjectReport } from '@/project/store';
 import type { ScopeStats, StoredScope } from '@/routing/memory';
 
@@ -133,6 +134,17 @@ export class BackendClient {
     await this.request('PUT', `/v1/bot/reports/${encodeURIComponent(report.id)}`, {
       body: { report, ...(ledgerKey ? { ledgerKey } : {}) },
     });
+  }
+
+  // Report fixes.
+
+  async getFix(id: string): Promise<{ fix: ReportFix; report: ProjectReport } | null> {
+    const answer = await this.request<{ fix: ReportFix; report: ProjectReport }>('GET', `/v1/bot/fixes/${encodeURIComponent(id)}`, { accept: [404] });
+    return answer.status === 404 ? null : answer.data;
+  }
+
+  async saveFix(fix: ReportFix): Promise<void> {
+    await this.request('PUT', `/v1/bot/fixes/${encodeURIComponent(fix.id)}`, { body: { fix } });
   }
 
   // Routing memory.

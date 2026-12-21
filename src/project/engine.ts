@@ -96,7 +96,7 @@ export type ProjectCall = <T>(
   check?: (result: T) => string | null,
 ) => Promise<{ result: T; usage: Usage }>;
 
-function docsSection(tag: string, docs: ContextDoc[]): string {
+export function docsSection(tag: string, docs: ContextDoc[]): string {
   if (docs.length === 0) return '';
   return `<${tag}>\n${docs.map((doc) => `<doc path="${promptAttribute(doc.path)}">\n${defuseTags(doc.content)}\n</doc>`).join('\n')}\n</${tag}>`;
 }
@@ -203,7 +203,7 @@ function strayProblem(proposed: number, stray: number): string | null {
   return proposed >= 3 && stray * 2 > proposed ? `${stray} of ${proposed} findings point at files or lines it was not given` : null;
 }
 
-function sumUsage(usages: Usage[]): Usage {
+export function sumUsage(usages: Usage[]): Usage {
   const models = [...new Set(usages.map((usage) => usage.model))];
   return {
     model: models.join(' + '),
