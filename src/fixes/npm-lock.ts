@@ -13,6 +13,12 @@ const UNSUPPORTED_KEYS = ['workspaces', 'overrides', 'resolutions', 'bundleDepen
 /** Lockfiles of other package managers, which Lyzard cannot regenerate. */
 const OTHER_LOCKFILES = ['npm-shrinkwrap.json', 'yarn.lock', 'pnpm-lock.yaml', 'bun.lock', 'bun.lockb'];
 const TIMEOUT_MS = 120_000;
+/** A package name, scoped or not (old packages may have capitals). */
+const PACKAGE_NAME = /^(?:@[a-z0-9][\w.~-]*\/)?[a-z0-9][\w.~-]*$/i;
+/** Where npm installs registry packages: node_modules/<name>, nested any number of times, nothing else. */
+const NAME = '(?:@[a-z0-9][\\w.~-]*/)?[a-z0-9][\\w.~-]*';
+const INSTALL_PATH = new RegExp(`^node_modules/${NAME}(?:/node_modules/${NAME})*$`, 'i');
+const EXACT_VERSION = /^\d+\.\d+\.\d+(?:-[0-9a-z.-]+)?(?:\+[0-9a-z.-]+)?$/i;
 
 export class LockfileError extends Error {
   constructor(message: string) {
@@ -48,8 +54,52 @@ export function changesDependencies(before: string | null, after: string): boole
 }
 
 /**
+ * A dependency spec a published package may declare that npm still resolves from the registry: a
+ * version range (long ranges are checked part by part) or an `npm:` alias of one. URLs, git, paths and
+ * tarballs are refused, so npm never fetches from anywhere else.
+ */
+function registrySpec(value: unknown): boolean {
+  if (typeof value !== 'string' || value.length > 512) return false;
+  let range = value;
+  if (value.startsWith('npm:')) {
+    const at = value.indexOf('@', 5);
+    const name = at === -1 ? value.slice(4) : value.slice(4, at);
+    if (!PACKAGE_NAME.test(name)) return false;
+    range = at === -1 ? '' : value.slice(at + 1);
+  }
+  // npm reads `>= 1.2.3` like `>=1.2.3`.
+  return range.split('||').every((part) => isVersionSpec(part.trim().replace(/([<>]=?|=|~|\^)\s+/g, '$1') || '*'));
+}
+
+/** Why an entry of a lockfile's `packages` could make npm read anything but the public registry. */
+function entryBlocker(path: string, entry: unknown): string | null {
+  if (entry === null || typeof entry !== 'object' || Array.isArray(entry)) return `package-lock.json has an invalid entry ${path || 'for the root'}`;
+  const fields = entry as Record<string, unknown>;
+  if (fields.link === true) return `package-lock.json links ${path || 'the root'}`;
+  if (path !== '') {
+    if (!INSTALL_PATH.test(path) || path.split('/').includes('..')) return `package-lock.json has a package outside node_modules (${path})`;
+    if (typeof fields.version !== 'string' || !EXACT_VERSION.test(fields.version)) return `package-lock.json has a version that is not a registry version (${path})`;
+    // Bundled packages come inside their parent's tarball; every other one must come from the registry.
+    const bundled = fields.inBundle === true;
+    if (!bundled && typeof fields.resolved !== 'string') return `package-lock.json does not say where ${path} comes from`;
+  }
+  if (fields.resolved !== undefined && (typeof fields.resolved !== 'string' || !fields.resolved.startsWith(NPM_REGISTRY))) {
+    return `package-lock.json resolves ${path} outside ${NPM_REGISTRY}`;
+  }
+  for (const key of DEPENDENCY_MAPS) {
+    const map = fields[key];
+    if (map === undefined) continue;
+    if (map === null || typeof map !== 'object' || Array.isArray(map)) return `package-lock.json has an invalid "${key}" (${path || 'root'})`;
+    const bad = Object.entries(map).find(([name, spec]) => !PACKAGE_NAME.test(name) || !registrySpec(spec));
+    if (bad) return `package-lock.json has a dependency that is not a registry version (${bad[0]} in ${path || 'the root'})`;
+  }
+  return null;
+}
+
+/**
  * Why Lyzard cannot regenerate this lockfile, or null when it can: only an npm lockfile (v2 or v3)
- * whose packages all come from the public registry, for a manifest without workspaces, overrides or
+ * whose packages all sit under node_modules at exact versions from the public registry, with every
+ * dependency they declare a registry range, for a manifest without workspaces, overrides or
  * dependencies from URLs, git or files. So npm only reads registry metadata and runs nothing.
  */
 export function lockfileBlocker(manifest: string, lock: string): string | null {
@@ -61,7 +111,7 @@ export function lockfileBlocker(manifest: string, lock: string): string | null {
     const map = parsedManifest[key];
     if (map === undefined) continue;
     if (map === null || typeof map !== 'object' || Array.isArray(map)) return `"${key}" is not an object`;
-    const bad = Object.entries(map).find(([, spec]) => !isVersionSpec(spec));
+    const bad = Object.entries(map).find(([name, spec]) => !PACKAGE_NAME.test(name) || !registrySpec(spec));
     if (bad) return `"${bad[0]}" is not a registry version`;
   }
   const parsedLock = parseObject(lock);
@@ -70,12 +120,8 @@ export function lockfileBlocker(manifest: string, lock: string): string | null {
   const packages = parsedLock.packages;
   if ((version !== 2 && version !== 3) || packages === null || typeof packages !== 'object') return 'package-lock.json is not version 2 or 3';
   for (const [path, entry] of Object.entries(packages as Record<string, unknown>)) {
-    if (entry === null || typeof entry !== 'object') continue;
-    const { resolved, link } = entry as { resolved?: unknown; link?: unknown };
-    if (link === true) return `package-lock.json links ${path || 'the root'}`;
-    if (resolved !== undefined && (typeof resolved !== 'string' || !resolved.startsWith(NPM_REGISTRY))) {
-      return `package-lock.json resolves ${path} outside ${NPM_REGISTRY}`;
-    }
+    const blocker = entryBlocker(path, entry);
+    if (blocker) return blocker;
   }
   return null;
 }

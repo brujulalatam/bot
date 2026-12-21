@@ -46,6 +46,45 @@ const setTo = (path: string, content: string): FileChange => ({ path, transform:
 describe('lockfileBlocker', () => {
   it('accepts an npm v2/v3 lockfile from the public registry with registry versions', () => {
     expect(lockfileBlocker(manifest('^22.12.0'), lock())).toBeNull();
+    expect(lockfileBlocker(manifest('npm:@types/node@^22.12.0'), lock())).toBeNull();
+  });
+
+  it('accepts real lockfiles: this repository\'s, and one with npm: aliases and long ranges in published packages', () => {
+    expect(lockfileBlocker(readFileSync('package.json', 'utf8'), readFileSync('package-lock.json', 'utf8'))).toBeNull();
+    const published = JSON.parse(lock());
+    published.packages['node_modules/@types/node'].dependencies = {
+      '@typescript/native': 'npm:typescript@>=7.1.0-dev.20261009.1 || >=7.1.0-beta <7.1.0-dev',
+      '@emnapi/core': '^1.7.1 || 2.0.0-beta.2 || 2.0.0-beta.3 || 2.0.0-beta.4 || 2.0.0-beta.5 || 2.0.0-beta.6',
+      'any-version': '',
+      preact: '>= 10.25.0 || >=11.0.0-0',
+    };
+    published.packages['node_modules/@types/node/node_modules/bundled'] = { version: '1.0.0', inBundle: true };
+    expect(lockfileBlocker(manifest(), JSON.stringify(published))).toBeNull();
+  });
+
+  it('refuses a lockfile entry that would make npm fetch from anywhere but the registry', () => {
+    const withEntry = (path: string, entry: Record<string, unknown>): string => {
+      const parsed = JSON.parse(lock());
+      parsed.packages[path] = entry;
+      return JSON.stringify(parsed);
+    };
+    const registry = { version: '1.0.0', resolved: `${NPM_REGISTRY}x/-/x-1.0.0.tgz` };
+    const refused = [
+      withEntry('node_modules/x', { ...registry, dependencies: { y: 'https://internal.example/y.tgz' } }),
+      withEntry('node_modules/x', { ...registry, optionalDependencies: { y: 'git+ssh://git@example.com/y.git' } }),
+      withEntry('node_modules/x', { ...registry, peerDependencies: { y: 'github:owner/y' } }),
+      withEntry('node_modules/x', { ...registry, dependencies: { y: 'file:../y' } }),
+      withEntry('node_modules/x', { ...registry, dependencies: { y: 'npm:../y@1' } }),
+      withEntry('node_modules/x', { ...registry, version: 'https://internal.example/x.tgz' }),
+      withEntry('node_modules/x', { version: '1.0.0' }),
+      withEntry('packages/x', registry),
+      withEntry('node_modules/../x', registry),
+      withEntry('node_modules/x', { ...registry, link: true }),
+    ];
+    for (const text of refused) expect(lockfileBlocker(manifest(), text)).not.toBeNull();
+    const root = JSON.parse(lock());
+    root.packages[''].dependencies = { y: 'http://169.254.169.254/latest' };
+    expect(lockfileBlocker(manifest(), JSON.stringify(root))).toContain('not a registry version');
   });
 
   it('refuses what would make npm run or fetch anything but registry metadata', () => {
