@@ -4,8 +4,8 @@
  * Without --base it reviews uncommitted changes against HEAD. Prints the dashboard as markdown.
  */
 import { execFileSync } from 'node:child_process';
-import { existsSync, readFileSync } from 'node:fs';
-import { join, resolve } from 'node:path';
+import { existsSync, readFileSync, realpathSync } from 'node:fs';
+import { isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { parseArgs } from 'node:util';
 import { CONFIG_PATHS, createPathFilter, parseRepoConfig, routePreferences } from '@/config/repo-config';
 import { loadDotEnv, loadLlmEnv } from '@/config/env';
@@ -33,6 +33,12 @@ const { values } = parseArgs({
 
 const repoDir = resolve(values.repo);
 const git = (...args: string[]): string => execFileSync('git', ['-C', repoDir, ...args], { encoding: 'utf8', maxBuffer: 64 * 1024 * 1024 });
+const realRepoDir = realpathSync(repoDir);
+/** Whether a file, symlinks resolved, stays inside the reviewed repository: its config is untrusted. */
+const insideRepo = (file: string): boolean => {
+  const path = relative(realRepoDir, realpathSync(file));
+  return path !== '' && path !== '..' && !path.startsWith(`..${sep}`) && !isAbsolute(path);
+};
 
 const configPath = CONFIG_PATHS.map((path) => join(repoDir, path)).find((path) => existsSync(path));
 const { config, error } = parseRepoConfig(configPath ? readFileSync(configPath, 'utf8') : null);
@@ -56,13 +62,13 @@ if (files.length === 0) {
 
 const docs = config.context_files
   .map((path) => ({ path, file: join(repoDir, path) }))
-  .filter(({ file }) => existsSync(file))
+  .filter(({ file }) => existsSync(file) && insideRepo(file))
   .map(({ path, file }) => ({ path, content: readFileSync(file, 'utf8').slice(0, 20_000) }));
 const rulesDir = join(repoDir, '.lyzard', 'rules');
 const rules = existsSync(rulesDir)
   ? git('ls-files', '.lyzard/rules')
       .split('\n')
-      .filter((path) => path.endsWith('.md'))
+      .filter((path) => path.endsWith('.md') && insideRepo(join(repoDir, path)))
       .map((path) => ({ path, content: readFileSync(join(repoDir, path), 'utf8') }))
   : [];
 if (config.rules.trim()) rules.push({ path: '.lyzard.yml#rules', content: config.rules });
