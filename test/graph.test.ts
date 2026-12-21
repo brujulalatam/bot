@@ -266,7 +266,18 @@ describe('readTarGz', () => {
 });
 
 describe('SymbolCache', () => {
-  it('keeps parsed files per blob on disk and prunes the old ones', () => {
+  it('keeps blobs another branch saw recently when a build of one branch saves', () => {
+    const parsed = symbols('a.ts', 'export function a() {\n}\n');
+    const cache = new SymbolCache(null);
+    cache.set('acme', 'app', 'main', parsed);
+    cache.save('acme', 'app', new Set(['main']));
+    cache.set('acme', 'app', 'feature', parsed);
+    cache.save('acme', 'app', new Set(['feature']));
+    expect(cache.get('acme', 'app', 'main')).toEqual(parsed);
+    expect(cache.get('acme', 'app', 'feature')).toEqual(parsed);
+  });
+
+  it('keeps parsed files per blob on disk and prunes the old ones', async () => {
     const root = mkdtempSync(join(tmpdir(), 'lyzard-graph-'));
     try {
       const parsed = symbols('a.ts', 'export function a() {\n}\n');
@@ -274,6 +285,7 @@ describe('SymbolCache', () => {
       cache.set('Acme', 'App', 'sha1', parsed);
       cache.set('Acme', 'App', 'sha2', parsed);
       cache.save('Acme', 'App', new Set(['sha1']));
+      await cache.flush();
 
       const reopened = new SymbolCache(root);
       expect(reopened.get('acme', 'app', 'sha1')).toEqual(parsed);
