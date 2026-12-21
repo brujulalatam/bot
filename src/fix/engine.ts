@@ -133,14 +133,23 @@ export function applyEdits(edits: SearchReplaceEdit[], before: Map<string, strin
  * apply instead of committed: only edits of files the request showed (or new files), that apply, and
  * whose diff fits and quotes nothing redactSecrets would hide. Null otherwise.
  */
-export function prepareChange(edits: SearchReplaceEdit[], files: Map<string, string>, existing: Set<string>, shown: Set<string>): PreparedChange | null {
+export function prepareChange(
+  edits: SearchReplaceEdit[],
+  files: Map<string, string>,
+  existing: Set<string>,
+  shown: Set<string>,
+  working: Map<string, string> = files,
+): PreparedChange | null {
+  // `files` holds the branch head (what the apply job reads); `working` also has the edits of earlier
+  // fixes of this run, which are not on the branch: a file they create cannot be created again.
   const created = new Set<string>();
   for (const edit of edits) {
     if (edit.find === '') {
-      if (existing.has(edit.path) || files.has(edit.path) || created.has(edit.path)) return null;
+      if (existing.has(edit.path) || files.has(edit.path) || working.has(edit.path) || created.has(edit.path)) return null;
       created.add(edit.path);
     } else if (!shown.has(edit.path) && !created.has(edit.path)) return null;
   }
+  // Against the branch head, like the apply job: a change that needs an earlier fix of the run does not apply.
   const before = new Map([...files].filter(([path]) => edits.some((edit) => edit.path === path)));
   const after = applyEdits(edits, before);
   const diff = after ? changeDiff(before, after) : null;
@@ -403,7 +412,15 @@ export interface PartResult {
  * only files the request showed (or create a file that does not exist), stay out of `.github/` and
  * add nothing shaped like a credential. A finding whose edits fail gets no change at all.
  */
-export function normalizeFixPart(output: FixOutput, findings: ProjectFinding[], shown: Set<string>, existing: Set<string>, working: Map<string, string>): PartResult {
+export function normalizeFixPart(
+  output: FixOutput,
+  findings: ProjectFinding[],
+  shown: Set<string>,
+  existing: Set<string>,
+  working: Map<string, string>,
+  /** The shown files at the branch head, which prepared changes are built against. */
+  head: Map<string, string> = working,
+): PartResult {
   const files = new Map(working);
   const answers = new Map<string, FixOutput['fixes'][number]>();
   for (const answer of output.fixes) if (!answers.has(answer.finding_id)) answers.set(answer.finding_id, answer);
@@ -444,7 +461,7 @@ export function normalizeFixPart(output: FixOutput, findings: ProjectFinding[], 
     }
     if (edits.some((edit) => isCiPath(edit.path)) || changesPackageBehaviour(edits, files)) {
       // Never committed from the model: kept for a person to read and apply.
-      const change = prepareChange(edits, files, existing, shown);
+      const change = prepareChange(edits, head, existing, shown, files);
       if (change) outcomes.push({ findingId: finding.id, status: 'human', note: '', problem: 'prepared-change', change });
       else fail('ci-files', 'human');
       continue;
@@ -512,6 +529,7 @@ export async function runFixPart(
   existing: Set<string>,
   working: Map<string, string>,
   choice: ModelChoice,
+  head: Map<string, string> = working,
 ): Promise<FixPartRun> {
   const { data, usage } = await llm.structured({
     label: 'fix',
@@ -521,7 +539,7 @@ export async function runFixPart(
     ...buildFixPrompt(input),
     effort: choice.effort,
   });
-  const result = normalizeFixPart(data, input.findings, new Set(input.files.keys()), existing, working);
+  const result = normalizeFixPart(data, input.findings, new Set(input.files.keys()), existing, working, head);
   const invalid = result.outcomes.filter((outcome) => outcome.problem === 'did-not-apply' || outcome.problem === 'no-answer').length;
   return { ...result, usage, invalid };
 }

@@ -396,6 +396,12 @@ export async function runFixJob(octokit: Octokit, deps: AppDeps, installationId:
         chosen: chosen ? { findingId: readable[0]!.id, title: chosen.title, detail: chosen.detail } : null,
       };
       const before = working;
+      // The shown files as the branch head has them: prepared changes are built against these.
+      const head = new Map<string, string>();
+      for (const path of shown.keys()) {
+        const text = await read(path);
+        if (text !== null) head.set(path, text);
+      }
       const { result: run, usage } = await deps.router.run(
         scope,
         {
@@ -410,7 +416,7 @@ export async function runFixJob(octokit: Octokit, deps: AppDeps, installationId:
         },
         routePreferences(context.config, 'chat'),
         {
-          attempt: (choice) => runFixPart(deps.llm, input, existing, before, choice),
+          attempt: (choice) => runFixPart(deps.llm, input, existing, before, choice, head),
           usageOf: (answer) => answer.usage,
           check: (answer) => (answer.invalid > 0 ? `${answer.invalid} fix(es) did not apply to the code` : null),
         },

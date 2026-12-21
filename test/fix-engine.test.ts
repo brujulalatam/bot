@@ -228,6 +228,14 @@ describe('prepareChange', () => {
     expect(prepareChange([{ path: '../Dockerfile', find: '', replace: 'FROM x' }], files, existing, shown)).toBeNull();
   });
 
+  it('builds against the branch head, not against what earlier fixes of the run left', () => {
+    const working = new Map([['Dockerfile', 'FROM node:22-alpine\nUSER root\n']]);
+    const edits = [{ path: 'Dockerfile', find: 'FROM node:22-alpine', replace: 'FROM node:22-slim' }];
+    expect(prepareChange(edits, files, existing, shown, working)).toBeNull();
+    const fine = [{ path: 'Dockerfile', find: 'USER root', replace: 'USER node' }];
+    expect(prepareChange(fine, files, existing, shown, working)?.diff).toBe('--- a/Dockerfile\n+++ b/Dockerfile\n@@ -1,2 +1,2 @@\n FROM node:22\n-USER root\n+USER node');
+  });
+
   it('shows new files against /dev/null and ignores line endings', () => {
     expect(changeDiff(new Map(), new Map([['ci/run.sh', 'set -e\nnpm test']]))).toBe('--- /dev/null\n+++ b/ci/run.sh\n@@ -0,0 +1,2 @@\n+set -e\n+npm test');
     expect(changeDiff(new Map([['a', 'x\r\ny\r\n']]), new Map([['a', 'x\ny\n']]))).toBeNull();
