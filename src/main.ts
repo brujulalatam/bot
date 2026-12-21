@@ -19,6 +19,11 @@ async function bootstrap(): Promise<void> {
     process.exit(1);
   }
   const logger = createLogger(env.LOG_LEVEL);
+  if (env.legacyStateSecret) {
+    logger.warn(
+      'LYZARD_STATE_SECRET is not set, so dashboard states are signed with GITHUB_WEBHOOK_SECRET, which the backend knows too: set LYZARD_STATE_SECRET to a new random value of 32 or more characters (`openssl rand -hex 32`); open dashboards start their state over once',
+    );
+  }
   try {
     const app = await NestFactory.createApplicationContext(AppModule.forRoot(env, logger), {
       logger: new NestPinoLogger(logger.child({ component: 'nest' })),
