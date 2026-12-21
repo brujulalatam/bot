@@ -74,7 +74,7 @@ export class BackendClient {
   private readonly fetch: typeof fetch;
   private readonly attempts: number;
   private readonly retryDelayMs: number;
-  /** When the backend last answered, for the health check. */
+  /** When the backend last answered with a success (or an expected status), for the health check. */
   lastContactAt = 0;
 
   constructor(private readonly options: BackendClientOptions) {
@@ -218,7 +218,6 @@ export class BackendClient {
       ...(options.body === undefined ? {} : { body: JSON.stringify(options.body) }),
       signal,
     });
-    this.lastContactAt = Date.now();
     const text = await response.text();
     let data: unknown = null;
     if (text) {
@@ -228,7 +227,10 @@ export class BackendClient {
         data = null;
       }
     }
-    if (response.ok || options.accept?.includes(response.status)) return { status: response.status, data: data as T };
+    if (response.ok || options.accept?.includes(response.status)) {
+      this.lastContactAt = Date.now();
+      return { status: response.status, data: data as T };
+    }
     const code = typeof (data as { error?: unknown } | null)?.error === 'string' ? (data as { error: string }).error : `http-${response.status}`;
     throw new BackendError(response.status, code, `backend answered ${response.status} (${code}) to ${method} ${path.split('?')[0]}`);
   }
