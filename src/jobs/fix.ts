@@ -118,11 +118,19 @@ export async function runFixJob(octokit: Octokit, deps: AppDeps, installationId:
     update({ status: 'running', error: null });
     const result = report.result;
     if (report.status !== 'done' || !result) throw new FixError('The report is not finished.');
+    const earlier = await octokit.rest.pulls.list({ ...repo, head: `${repo.owner}:${fixBranchName(fix)}`, state: 'all', per_page: 1 });
+    const openedBefore = earlier.data[0];
+    if (openedBefore) {
+      for (const outcome of fix.outcomes) outcomes.set(outcome.findingId, outcome);
+      await finish({ status: 'done', pull: { number: openedBefore.number, url: openedBefore.html_url, branch: fixBranchName(fix) } });
+      return;
+    }
     const { data: info } = await octokit.rest.repos.get(repo);
     const { data: branch } = await octokit.rest.repos.getBranch({ ...repo, branch: report.branch });
     const headSha = branch.commit.sha;
     const context = await loadRepoContext(octokit, repo, info.default_branch);
     const { data: tree } = await octokit.rest.git.getTree({ ...repo, tree_sha: headSha, recursive: 'true' });
+    if (tree.truncated) throw new FixError('The repository is too large for Lyzard to list all of its files.');
     const blobs = new Map(tree.tree.flatMap((entry) => (entry.type === 'blob' && entry.path && entry.sha ? [[entry.path, { sha: entry.sha, size: entry.size ?? 0 }] as const] : [])));
     const existing = new Set(blobs.keys());
 
@@ -247,9 +255,17 @@ export async function runFixJob(octokit: Octokit, deps: AppDeps, installationId:
       title,
       body: fixPullBody(m, report, fix, report.sha ?? headSha, byId),
     });
-    await octokit.rest.issues
-      .addLabels({ ...repo, issue_number: pull.number, labels: [context.config.merge.hold_label] })
-      .catch((error: unknown) => log.warn({ err: error }, 'could not add the hold label'));
+    const held = await octokit.rest.issues.addLabels({ ...repo, issue_number: pull.number, labels: [context.config.merge.hold_label] }).then(
+      () => true,
+      (error: unknown) => {
+        log.warn({ err: error }, 'could not add the hold label');
+        return false;
+      },
+    );
+    if (!held) {
+      await octokit.rest.pulls.update({ ...repo, pull_number: pull.number, state: 'closed' }).catch(() => undefined);
+      throw new FixError(`Lyzard could not hold pull request #${pull.number} from auto-merge, so it closed it. The branch ${branchName} still has the commits.`);
+    }
     await deps.jobs.enqueue(reviewJob(installationId, { ...repo, number: pull.number }));
     log.info({ pull: pull.number, fixed: committed, costUsd: fix.usage?.costUsd ?? 0 }, 'fix pull request opened');
     await finish({ status: 'done', pull: { number: pull.number, url: pull.html_url, branch: branchName } });
