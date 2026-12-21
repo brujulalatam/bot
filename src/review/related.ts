@@ -100,6 +100,7 @@ const escapeRegExp = (text: string): string => text.replace(/[.*+?^${}()|[\]\\]/
  * How much the changed lines need a definition: its name written there, and each member it declares
  * that they access (`.release(` → an interface or class with `release(`).
  */
+const accessedCache = new WeakMap<object, never>();
 export function definitionRelevance(name: string, text: string, changedText: string): number {
   const mentioned = new RegExp(`(^|[^\\w$])${escapeRegExp(name)}(?![\\w$])`).test(changedText) ? 2 : 0;
   const accessed = new Set([...changedText.matchAll(/\.([A-Za-z_$][\w$]*)/g)].map((match) => match[1]!));
