@@ -32,7 +32,7 @@ const SOURCE_EXTENSIONS =
 const PATH_PATTERN = new RegExp(`((?:[A-Za-z]:)?[\\w@./\\\\-]*[\\w@-]\\.(?:${SOURCE_EXTENSIONS}))(?=[:(\\s'"\`),]|$)`, 'gm');
 
 /** A line that reports a failure: a failed test or step, an error, a stack frame. */
-const FAILING_LINE = /\b(?:FAIL(?:ED|URE)?|ERROR|Error|error|failed|failure|panicked|Traceback|Exception)\b|[×✗✘❯●]|##\[error\]|^\s*at\s/;
+    const rank = /[✓✔√]/.test(line) ? 2 : FAILING_LINE.test(line) ? 0 : PASSING_LINE.test(line) ? 2 : 1;
 /** A line that reports something that passed: test runners list every passing file before the failures. */
 const PASSING_LINE = /[✓✔√]|\bPASS(?:ED)?\b|\bok\b/;
 
