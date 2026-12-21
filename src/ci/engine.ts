@@ -98,10 +98,16 @@ export function editablePath(path: string): boolean {
 /**
  * Dry-runs every edit against the files Claude saw; a group with any invalid edit gets none. New
  * code shaped like a credential is invalid too (see `containsSecret`), and so is any path outside
- * the repository or that CI or the build runs on its own (see `editablePath`).
+ * the repository or that CI or the build runs on its own (see `editablePath`). A caller with its own,
+ * stricter path rules passes them as `allowedPath` (the report fixes let dependency versions in
+ * `package.json` through after `changesPackageBehaviour`, and leave every other such file to a person).
  */
-export function validateEdits(edits: SearchReplaceEdit[], files: Map<string, string>): boolean {
-  if (edits.some((edit) => !editablePath(edit.path) || containsSecret(edit.replace))) return false;
+export function validateEdits(
+  edits: SearchReplaceEdit[],
+  files: Map<string, string>,
+  allowedPath: (path: string) => boolean = editablePath,
+): boolean {
+  if (edits.some((edit) => !allowedPath(edit.path) || containsSecret(edit.replace))) return false;
   const working = new Map(files);
   for (const edit of edits) {
     const current = working.has(edit.path) ? working.get(edit.path)! : null;
