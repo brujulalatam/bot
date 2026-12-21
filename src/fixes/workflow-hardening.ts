@@ -191,7 +191,9 @@ export async function hardenWorkflow(text: string, wanted: Hardening, resolveTag
     if (pinned.length > 0) applied.push({ kind: 'pinned', actions: [...new Set(pinned)] });
   }
 
-  if (wanted.persistCredentials) {
+  const writes = wanted.persistCredentials ? writeSignal(text, located.uses.map((node) => String(node.value))) : null;
+  if (writes) skipped.push({ kind: 'writes', signal: writes });
+  if (wanted.persistCredentials && !writes) {
     let count = 0;
     for (const step of located.checkouts) {
       const withNode = step.get('with', true);
@@ -223,7 +225,8 @@ export async function hardenWorkflow(text: string, wanted: Hardening, resolveTag
   }
 
   if (wanted.permissions) {
-    const signal = writeSignal(text, located.uses.map((node) => String(node.value)));
+    const reusable = located.jobs.find((job) => job.has('uses'));
+    const signal = writeSignal(text, located.uses.map((node) => String(node.value))) ?? (reusable ? String(reusable.get('uses')) : null);
     const jobsKey = located.root.items.find((pair) => isScalar(pair.key) && pair.key.value === 'jobs')?.key;
     const jobsRange = rangeOf(jobsKey);
     if (located.root.has('permissions') || located.jobs.some((job) => job.has('permissions'))) {
@@ -307,8 +310,8 @@ export function verifyHardening(before: string, after: string): boolean {
 
 /** A unified diff of two texts (`git apply` reads it), or null when they are too big to compare. */
 export function unifiedDiff(path: string, before: string, after: string, context = 2): string | null {
-  const a = before.split('\n');
-  const b = after.split('\n');
+  const a = before.replace(/\n$/, '').split('\n');
+  const b = after.replace(/\n$/, '').split('\n');
   if (a.length * b.length > 4_000_000) return null;
   // Longest common subsequence of lines, from the end, so the walk below goes forward.
   const width = b.length + 1;

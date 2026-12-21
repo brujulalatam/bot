@@ -111,7 +111,7 @@ describe('verifyHardening', () => {
 
 describe('unifiedDiff and codeBlock', () => {
   it('writes a diff git apply reads, fenced past any backticks', () => {
-    expect(unifiedDiff('a.yml', 'a\nb\nc\n', 'a\nB\nc\n')).toBe(['--- a/a.yml', '+++ b/a.yml', '@@ -1,4 +1,4 @@', ' a', '-b', '+B', ' c', ' '].join('\n'));
+    expect(unifiedDiff('a.yml', 'a\nb\nc\n', 'a\nB\nc\n')).toBe(['--- a/a.yml', '+++ b/a.yml', '@@ -1,3 +1,3 @@', ' a', '-b', '+B', ' c'].join('\n'));
     expect(unifiedDiff('a.yml', 'same', 'same')).toBeNull();
     expect(codeBlock('run: echo ```', 'diff')).toBe('````diff\nrun: echo ```\n````');
   });
