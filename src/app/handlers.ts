@@ -1,14 +1,16 @@
 import type { App } from 'octokit';
 import type { AppDeps } from '@/app/deps';
 import { extractMention } from '@/chat/commands';
-import { newlyCheckedActionIds } from '@/dashboard/actions';
+import { type PickedOption, newlyCheckedActionIds, parseActionId, pickedOptions } from '@/dashboard/actions';
 import { DASHBOARD_MARKER } from '@/dashboard/render';
 import { CHECK_NAME, REVIEW_AGAIN_ACTION } from '@/github/checks';
 import { hasWriteAccess } from '@/github/permissions';
 import { loadRepoConfig } from '@/github/repo-context';
 import { type Octokit, type PrRef, prKey } from '@/github/types';
 import { actionsJob, branchCleanupJob, ciJob, mentionJob, mergeJob, reviewJob, reviewRequestJob } from '@/jobs/catalog';
+import type { Mention } from '@/jobs/mention';
 import { REVIEW_LABEL, type ReviewRequest, ensureReviewLabel } from '@/jobs/request';
+import { FINDING_MARKER } from '@/review/inline';
 
 /** Open pull requests reconsidered for an automatic merge after another one merges. */
 const MAX_MERGE_FOLLOW_UPS = 30;
@@ -21,6 +23,17 @@ interface Sender {
 type Webhooks = NonNullable<App['webhooks']>;
 
 const isBot = (sender: Sender | null | undefined): boolean => !sender || sender.type === 'Bot' || sender.login.endsWith('[bot]');
+
+/** A ticked option, as the `apply option` command it stands for: both run the same way. */
+function optionMention(pick: PickedOption, author: string, where: Pick<Mention, 'kind' | 'commentId' | 'path' | 'line' | 'diffHunk' | 'inReplyTo'>): Mention {
+  return {
+    ...where,
+    author,
+    request: `apply option ${pick.option} ${pick.findingId}`,
+    source: 'checkbox',
+    ...(pick.ignored.length > 0 ? { ignoredOptions: pick.ignored } : {}),
+  };
+}
 
 /** Open pull requests whose head is `sha`, in one request instead of listing every open pull request. */
 async function pullRequestsForSha(octokit: Octokit, owner: string, repo: string, sha: string): Promise<number[]> {
@@ -198,9 +211,48 @@ export function registerHandlers(webhooks: Webhooks, deps: AppDeps): void {
       deps.logger.warn({ pr: prKey(pr), sender: payload.sender.login }, 'checkbox ticked without write access');
       return;
     }
-    const others = ids.filter((id) => id !== 'review');
+    // Options of findings that need a person run as the `apply option` command, one per finding.
+    for (const pick of pickedOptions(ids)) {
+      await deps.jobs.enqueue(mentionJob(installationId, pr, optionMention(pick, payload.sender.login, { kind: 'issue', commentId: payload.comment.id })));
+    }
+    const others = ids.filter((id) => id !== 'review' && parseActionId(id)?.kind !== 'option');
     if (others.length > 0) await deps.jobs.enqueue(actionsJob(installationId, pr, others, payload.sender.login));
-    if (others.length < ids.length) await requestReview(installationId, pr, { requestedBy: payload.sender.login, source: 'checkbox' });
+    if (ids.includes('review')) await requestReview(installationId, pr, { requestedBy: payload.sender.login, source: 'checkbox' });
+  });
+
+  // Ticking an option of a finding that needs a person, in the finding's own review comment.
+  webhooks.on('pull_request_review_comment.edited', async ({ octokit, payload }) => {
+    if (isBot(payload.sender) || payload.comment.user?.login !== deps.botLogin) return;
+    const findingId = FINDING_MARKER.exec(payload.comment.body)?.[1];
+    if (!findingId) return;
+    // Only the options of this comment's own finding count.
+    const picks = pickedOptions(newlyCheckedActionIds(payload.changes.body?.from ?? '', payload.comment.body)).filter(
+      (pick) => pick.findingId === findingId,
+    );
+    if (picks.length === 0) return;
+    const installationId = installationOf(payload, 'pull_request_review_comment.edited');
+    if (installationId === null) return;
+    const pr = { owner: payload.repository.owner.login, repo: payload.repository.name, number: payload.pull_request.number };
+    if (!(await hasWriteAccess(octokit, pr, payload.sender.login))) {
+      deps.logger.warn({ pr: prKey(pr), sender: payload.sender.login }, 'option ticked without write access');
+      return;
+    }
+    for (const pick of picks) {
+      await deps.jobs.enqueue(
+        mentionJob(
+          installationId,
+          pr,
+          optionMention(pick, payload.sender.login, {
+            kind: 'review',
+            commentId: payload.comment.id,
+            path: payload.comment.path,
+            line: payload.comment.line ?? null,
+            diffHunk: payload.comment.diff_hunk,
+            inReplyTo: payload.comment.in_reply_to_id ?? null,
+          }),
+        ),
+      );
+    }
   });
 
   webhooks.on('workflow_run.completed', async ({ octokit, payload }) => {

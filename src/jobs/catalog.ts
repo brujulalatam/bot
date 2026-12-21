@@ -71,6 +71,8 @@ export const PAYLOADS = {
       line: z.number().int().nullable().optional(),
       diffHunk: z.string().optional(),
       inReplyTo: z.number().int().nullable().optional(),
+      source: z.literal('checkbox').optional(),
+      ignoredOptions: z.array(z.number().int().min(1).max(9)).optional(),
     }),
   }),
   [JOB.actions]: z.object({ installationId: InstallationId, pr: PrRefSchema, actionIds: z.array(z.string().min(1)).min(1), requestedBy: z.string().min(1) }),

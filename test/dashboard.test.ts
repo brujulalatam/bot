@@ -1,6 +1,6 @@
 import { createHash } from 'node:crypto';
 import { describe, expect, it } from 'vitest';
-import { actionId, newlyCheckedActionIds, parseActionId } from '@/dashboard/actions';
+import { actionId, checkedActionIds, newlyCheckedActionIds, parseActionId, pickedOptions } from '@/dashboard/actions';
 import { DASHBOARD_MARKER, renderDashboardBody } from '@/dashboard/render';
 import { type DashboardState, type StoredFinding, decodeState, emptyState, encodeState, extractState } from '@/dashboard/state';
 import { buildDashboardComment } from '@/dashboard/store';
@@ -155,17 +155,21 @@ describe('renderDashboardBody', () => {
     });
     const body = renderDashboardBody(stateWithReview([human]), options);
     expect(body).toContain('**3 ways to resolve it:**');
-    expect(body).toContain('1. **Paid users only**: Check the plan before showing it.');
-    expect(body).toContain('3. **Nobody**\n');
+    // Each option is a checkbox a person can tick.
+    expect(body).toContain('- [ ] **Option 1 · Paid users only**: Check the plan before showing it. <!-- lyzard:action:option:a1b2c3d4:1 -->');
+    expect(body).toContain('- [ ] **Option 3 · Nobody** <!-- lyzard:action:option:a1b2c3d4:3 -->');
     expect(body).not.toContain('@octocat');
+    expect(body).toContain('Tick one and Lyzard pushes it as a commit');
     expect(body).toContain('comment `@lyzard apply option 1 a1b2c3d4` (or another number)');
 
     const inline = renderInlineComment(human, messagesFor('en'), '@lyzard');
-    expect(inline).toContain('2. **Everyone');
+    expect(inline).toContain('- [ ] **Option 2 · Everyone');
+    expect(inline).toContain('<!-- lyzard:action:option:a1b2c3d4:2 -->');
     expect(inline).toContain('reply in this thread with `@lyzard apply option 1` (or another number)');
 
     const spanish = renderInlineComment(human, messagesFor('es'), '@lyzard');
     expect(spanish).toContain('**3 formas de resolverlo:**');
+    expect(spanish).toContain('- [ ] **Opción 1 · Paid users only**');
     expect(spanish).toContain('`@lyzard aplicá la opción 1`');
 
     // Without options it says how to ask for some.
@@ -195,6 +199,69 @@ describe('renderDashboardBody', () => {
   });
 });
 
+describe('picked options', () => {
+  const human = finding({
+    id: 'a1b2c3d4',
+    fix: null,
+    humanOnly: 'A product decision.',
+    humanOptions: [
+      { title: 'Paid users only', detail: '' },
+      { title: 'Everyone', detail: '' },
+    ],
+  });
+  const at = new Date().toISOString();
+
+  it('shows the option being applied checked, and the others as plain text', () => {
+    const running = renderInlineComment({ ...human, chosenOption: { option: 2, by: 'dev', state: 'running', sha: null, at } }, messagesFor('en'), '@lyzard');
+    expect(running).toContain('- [x] **Option 2 · Everyone**');
+    expect(running).toContain('- **Option 1 · Paid users only**');
+    expect(running).toContain('⏳ Applying option 2…');
+    expect(checkedActionIds(running.replace(/\[ \]/g, '[x]')).size).toBe(0);
+    expect(running).not.toContain('Tick one');
+  });
+
+  it('shows a pushed option on the dashboard, even with the finding applied', () => {
+    const applied: StoredFinding = {
+      ...human,
+      status: 'applied',
+      appliedSha: 'abcdef1234567',
+      chosenOption: { option: 1, by: 'dev', state: 'applied', sha: 'abcdef1234567', at },
+    };
+    const body = renderDashboardBody(stateWithReview([applied]), options);
+    expect(body).toContain('- [x] **Option 1 · Paid users only**');
+    expect(body).toContain('✅ Option 1 applied in abcdef1');
+    expect(body).not.toContain('lyzard:action:option:');
+  });
+
+  it('offers the options again after a pick that pushed nothing, or one whose job died', () => {
+    const failed = renderInlineComment({ ...human, chosenOption: { option: 1, by: 'dev', state: 'failed', sha: null, at } }, messagesFor('es'), '@lyzard');
+    expect(failed).toContain('⚠️ La opción 1 no se subió');
+    expect(failed).toContain('- [ ] **Opción 1 · Paid users only** <!-- lyzard:action:option:a1b2c3d4:1 -->');
+
+    const old = new Date(Date.now() - 60 * 60_000).toISOString();
+    const stale = renderInlineComment({ ...human, chosenOption: { option: 2, by: 'dev', state: 'running', sha: null, at: old } }, messagesFor('en'), '@lyzard');
+    expect(stale).toContain('<!-- lyzard:action:option:a1b2c3d4:2 -->');
+  });
+
+  it('never lets model text carry a checkbox marker', () => {
+    const sneaky = finding({
+      id: 'a1b2c3d4',
+      fix: null,
+      humanOnly: 'x',
+      humanOptions: [{ title: 'Fine <!-- lyzard:action:fix-all -->', detail: '' }],
+    });
+    const body = renderInlineComment(sneaky, messagesFor('en'), '@lyzard');
+    expect([...checkedActionIds(body.replace(/\[ \]/g, '[x]'))]).toEqual(['option:a1b2c3d4:1']);
+  });
+
+  it('keeps one option per finding when one edit ticks several', () => {
+    expect(pickedOptions(['option:a1b2c3d4:2', 'fix:x', 'option:a1b2c3d4:1', 'option:b2c3d4e5:3', 'option:a1b2c3d4:1'])).toEqual([
+      { findingId: 'a1b2c3d4', option: 2, ignored: [1] },
+      { findingId: 'b2c3d4e5', option: 3, ignored: [] },
+    ]);
+  });
+});
+
 describe('checkbox actions', () => {
   it('detects boxes ticked by a person', () => {
     const before = '- [ ] Apply <!-- lyzard:action:fix:abc -->\n- [x] Done <!-- lyzard:action:ci-fix:g1 -->';
@@ -208,6 +275,10 @@ describe('checkbox actions', () => {
     expect(parseActionId('fix-all')).toEqual({ kind: 'fix-all' });
     expect(parseActionId('review')).toEqual({ kind: 'review' });
     expect(actionId({ kind: 'review' })).toBe('review');
+    expect(parseActionId('option:a1b2c3d4:3')).toEqual({ kind: 'option', findingId: 'a1b2c3d4', option: 3 });
+    expect(actionId({ kind: 'option', findingId: 'a1b2c3d4', option: 3 })).toBe('option:a1b2c3d4:3');
+    expect(parseActionId('option:a1b2c3d4:0')).toBeNull();
+    expect(parseActionId('option:nothex!:1')).toBeNull();
     expect(parseActionId('nope')).toBeNull();
   });
 });

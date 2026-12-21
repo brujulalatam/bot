@@ -71,7 +71,10 @@ function renderFinding(finding: StoredFinding, state: DashboardState, m: Message
     const tools = finding.sources.map((source) => `${codeSpan(source.tool)} ${codeSpan(source.rule)}`).join(', ');
     parts.push('', `<sub>${m.security.detectedBy}: ${tools}</sub>`);
   }
-  if (finding.status === 'applied' && finding.appliedSha) {
+  if (finding.humanOnly && finding.chosenOption) {
+    // A picked option shows where it was picked, checked, with how applying it went.
+    parts.push('', renderHumanNote(finding, m, mention, 'conversation'));
+  } else if (finding.status === 'applied' && finding.appliedSha) {
     parts.push('', m.appliedFinding(shortSha(finding.appliedSha)));
   } else if (finding.fix) {
     const diffs: string[] = [];

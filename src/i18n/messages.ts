@@ -65,6 +65,12 @@ export interface Messages {
   askCommand: (mention: string, where?: string) => string;
   /** How to ask for one: in the finding's own review thread, in the conversation, or with no options listed. */
   humanOptionsTip: { thread: (command: string) => string; conversation: (command: string) => string; ask: (command: string) => string };
+  /** The name of one option, as its checkbox shows it. */
+  optionLabel: (option: number) => string;
+  /** Under the options once one was picked: being applied, pushed, or not pushed (they can pick again). */
+  optionRunning: (option: number) => string;
+  optionApplied: (option: number, shortSha: string) => string;
+  optionNotApplied: (option: number) => string;
   fixInDashboard: string;
   /** Report fixes: why the worker left a finding unchanged. */
   fixProblem: Record<FixProblem, string>;
@@ -116,6 +122,12 @@ export interface Messages {
     needsWriteAccess: string;
     /** `apply option N` named no finding with options, or a number it does not have. */
     optionNotFound: (example: string) => string;
+    /** Opens the reply to a ticked option: who picked which. */
+    optionPicked: (author: string, option: number, title: string) => string;
+    /** One edit ticked several options of a finding: only `applied` runs. */
+    optionIgnored: (applied: number, ignored: number[]) => string;
+    /** Another option of the finding was already picked (running or pushed). */
+    optionAlreadyChosen: (option: number) => string;
     error: (detail: string) => string;
   };
   /** The security scan section, and the findings the scan reports by itself. */
@@ -196,10 +208,16 @@ const en: Messages = {
   optionCommand: (mention, option, ref) => `${mention} apply option ${option}${ref ? ` ${ref}` : ''}`,
   askCommand: (mention, where) => `${mention} how do I resolve ${where ? `the finding in ${where}` : 'this'}?`,
   humanOptionsTip: {
-    thread: (command) => `💬 Pick one: reply in this thread with \`${command}\` (or another number) and Lyzard pushes it as a commit.`,
-    conversation: (command) => `💬 Pick one: comment \`${command}\` (or another number) and Lyzard pushes it as a commit.`,
+    thread: (command) =>
+      `☑️ Tick one and Lyzard pushes it as a commit (write access needed). Or reply in this thread with \`${command}\` (or another number).`,
+    conversation: (command) =>
+      `☑️ Tick one and Lyzard pushes it as a commit (write access needed). Or comment \`${command}\` (or another number).`,
     ask: (command) => `💬 Not sure how? Comment \`${command}\` and Lyzard suggests ways to resolve it.`,
   },
+  optionLabel: (option) => `Option ${option}`,
+  optionRunning: (option) => `⏳ Applying option ${option}…`,
+  optionApplied: (option, sha) => `✅ Option ${option} applied in ${sha}`,
+  optionNotApplied: (option) => `⚠️ Option ${option} was not pushed: see Lyzard's reply. Tick one again to retry.`,
   fixInDashboard: 'The fix also changes other places: apply it from the Lyzard comment of this pull request.',
   fixProblem: {
     'no-answer': 'Lyzard did not answer for this finding.',
@@ -312,6 +330,11 @@ const en: Messages = {
     needsWriteAccess: 'Only collaborators with write access can use this command.',
     optionNotFound: (example) =>
       `I could not tell which option to apply. Reply in the review thread of the finding with \`${example}\`, or comment it here followed by the finding id shown under its options, e.g. \`${example} a1b2c3d4\`.`,
+    optionPicked: (author, option, title) => `☑️ ${author} picked option ${option}: **${title}**`,
+    optionIgnored: (applied, ignored) =>
+      `Only one option per finding is applied: applying option ${applied}, not ${ignored.join(', ')}.`,
+    optionAlreadyChosen: (option) =>
+      `Option ${option} of this finding was already picked, and only one option per finding is applied. To change what it did, ask for the change in a comment.`,
     error: (detail) => `⚠️ Something went wrong: ${detail}`,
   },
   security: {
@@ -397,10 +420,16 @@ const es: Messages = {
   optionCommand: (mention, option, ref) => `${mention} aplicá la opción ${option}${ref ? ` ${ref}` : ''}`,
   askCommand: (mention, where) => `${mention} ¿cómo resuelvo ${where ? `el hallazgo de ${where}` : 'esto'}?`,
   humanOptionsTip: {
-    thread: (command) => `💬 Elegí una: respondé en este hilo con \`${command}\` (u otro número) y Lyzard la sube como un commit.`,
-    conversation: (command) => `💬 Elegí una: comentá \`${command}\` (u otro número) y Lyzard la sube como un commit.`,
+    thread: (command) =>
+      `☑️ Marcá una y Lyzard la sube como un commit (hace falta permiso de escritura). O respondé en este hilo con \`${command}\` (u otro número).`,
+    conversation: (command) =>
+      `☑️ Marcá una y Lyzard la sube como un commit (hace falta permiso de escritura). O comentá \`${command}\` (u otro número).`,
     ask: (command) => `💬 ¿No sabés cómo? Comentá \`${command}\` y Lyzard te sugiere formas de resolverlo.`,
   },
+  optionLabel: (option) => `Opción ${option}`,
+  optionRunning: (option) => `⏳ Aplicando la opción ${option}…`,
+  optionApplied: (option, sha) => `✅ Opción ${option} aplicada en ${sha}`,
+  optionNotApplied: (option) => `⚠️ La opción ${option} no se subió: mirá la respuesta de Lyzard. Marcá una de nuevo para reintentar.`,
   fixInDashboard: 'El arreglo también cambia otros lugares: aplicalo desde el comentario de Lyzard de este pull request.',
   fixProblem: {
     'no-answer': 'Lyzard no respondió por este hallazgo.',
@@ -514,6 +543,11 @@ const es: Messages = {
     needsWriteAccess: 'Solo quienes tienen permiso de escritura en el repo pueden usar este comando.',
     optionNotFound: (example) =>
       `No pude saber qué opción aplicar. Respondé en el hilo de revisión del hallazgo con \`${example}\`, o comentalo acá seguido del id del hallazgo que aparece debajo de sus opciones, por ejemplo \`${example} a1b2c3d4\`.`,
+    optionPicked: (author, option, title) => `☑️ ${author} eligió la opción ${option}: **${title}**`,
+    optionIgnored: (applied, ignored) =>
+      `Se aplica una sola opción por hallazgo: va la opción ${applied}, no ${ignored.join(', ')}.`,
+    optionAlreadyChosen: (option) =>
+      `Ya se eligió la opción ${option} de este hallazgo, y se aplica una sola por hallazgo. Para cambiar lo que hizo, pedí el cambio en un comentario.`,
     error: (detail) => `⚠️ Algo salió mal: ${detail}`,
   },
   security: {
