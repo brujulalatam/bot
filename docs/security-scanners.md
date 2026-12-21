@@ -57,7 +57,14 @@ review.
   folder. It never clones the repository or runs its code, and it removes the folder afterwards.
 - Every tool runs with a bare environment: `PATH`, a temporary `HOME`/`TMPDIR` and locale. The GitHub App key,
   Claude key, Stellar secret and backend key are never passed on. Each run has a time limit
-  (`LYZARD_SECURITY_TIMEOUT_SECONDS`, default 240) and an output cap.
+  (`LYZARD_SECURITY_TIMEOUT_SECONDS`, default 240) and an output cap. A tool runs in its own process group,
+  and the whole group is killed when it hits a limit or exits, so helpers it starts cannot outlive it.
+- A pull request cannot switch off the scan of its own changes. The tools' config and ignore files
+  (`.gitleaks.toml`, `.gitleaksignore`, `zizmor.yml`, `.shellcheckrc`, `.hadolint.yaml`, `.trivyignore`,
+  `.semgrepignore`, `.bandit`, `poutine.yml`, `actionlint.yaml`) are never copied, so the tools use their
+  defaults, and inline suppressions (`nosemgrep`, `# nosec`, `gitleaks:allow`, `trufflehog:ignore`,
+  `# hadolint ignore=`, zizmor's `# zizmor: ignore`) are not honored. Opengrep rules of the repository's own
+  come from the default branch only.
 - Secret values are never kept: parsers read only the detector, file and line (TruffleHog's raw match is
   dropped, Gitleaks runs with `--redact`).
 - Package names from lockfiles are checked before they reach GuardDog, so none can pass for a command-line
@@ -72,6 +79,9 @@ Most tools run offline. These do not:
 - **GuardDog** downloads the packages it inspects from npm or PyPI. It also refreshes its lists of popular
   packages from `packages.ecosyste.ms` once a month, and a failed refresh is harmless.
 - The **GitHub** sources call the GitHub API with the installation token.
+
+Trivy does not fetch the Terraform modules a pull request points at (checked against a local server and
+with no network at all), and it runs with its update check, version notice and telemetry off.
 
 Turn them off per repository with `security.dependencies: false`, `security.malicious_packages: false` or
 `security.github_alerts: false`.

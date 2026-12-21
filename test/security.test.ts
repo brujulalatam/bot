@@ -23,7 +23,7 @@ import { parseCodeScanningAlerts } from '@/security/github';
 import { type ToolCommand, type ToolOutput, ToolTimeoutError, ToolUnavailableError, runTool, scannerEnv } from '@/security/process';
 import { parseSarif, repositoryPath } from '@/security/sarif';
 import { type ScanFile, type ScanSource, changedLines, lineOf, runSecurityScan, touchesChange } from '@/security/scan';
-import { opengrepRuleId, parseActionlint, parseShellcheck, parseTruffleHog, repoRuleId, trivyMessage } from '@/security/tools';
+import { SCANNER_CONFIG_FILES, opengrepRuleId, parseActionlint, parseShellcheck, parseTruffleHog, repoRuleId, trivyMessage } from '@/security/tools';
 import type { DependencyAdvisory, ScanHit, SecurityScan } from '@/security/types';
 import { safeRelativePath } from '@/security/workspace';
 
@@ -49,6 +49,15 @@ describe('repositoryPath', () => {
     expect(repositoryPath('/etc/passwd', ROOT)).toBeNull();
     expect(repositoryPath('../secret', ROOT)).toBeNull();
     expect(repositoryPath(`${ROOT}-other/x`, ROOT)).toBeNull();
+  });
+});
+
+describe('scanner configuration from the pull request', () => {
+  it('recognizes the tools\' config and ignore files anywhere', () => {
+    for (const path of ['.gitleaks.toml', '.gitleaksignore', '.github/zizmor.yml', 'zizmor.yaml', 'sub/.shellcheckrc', '.github/actionlint.yaml', '.trivyignore', '.hadolint.yml', '.github/poutine.yml', '.semgrepignore']) {
+      expect(SCANNER_CONFIG_FILES(path), path).toBe(true);
+    }
+    for (const path of ['src/app.yml', 'k8s/deploy.yaml', '.github/workflows/ci.yml', 'gitleaks.md']) expect(SCANNER_CONFIG_FILES(path), path).toBe(false);
   });
 });
 
@@ -285,6 +294,13 @@ describe('runTool', () => {
     }
   });
 
+  it('does not wait for helpers a timed-out tool left holding its output', async () => {
+    const helper = `require('node:child_process').spawn(process.execPath, ['-e', 'setTimeout(() => {}, 60000)'], { stdio: 'inherit' }); setTimeout(() => {}, 60000);`;
+    const started = Date.now();
+    await expect(runTool({ binary: process.execPath, args: ['-e', helper], cwd: tmpdir(), timeoutMs: 500 })).rejects.toBeInstanceOf(ToolTimeoutError);
+    expect(Date.now() - started).toBeLessThan(4_000);
+  });
+
   it('reports a missing binary and kills a tool past its time limit', async () => {
     await expect(runTool({ binary: 'lyzard-no-such-tool', args: [], cwd: tmpdir(), timeoutMs: 5_000 })).rejects.toBeInstanceOf(ToolUnavailableError);
     await expect(runTool({ binary: process.execPath, args: ['-e', 'setTimeout(() => {}, 60000)'], cwd: tmpdir(), timeoutMs: 300 })).rejects.toBeInstanceOf(ToolTimeoutError);
@@ -303,8 +319,11 @@ describe('runSecurityScan', () => {
     { path: 'package-lock.json', previousPath: null, status: 'modified', patch: '@@ -1 +1 @@\n-a\n+b' },
     { path: 'package.json', previousPath: null, status: 'modified', patch: '@@ -1 +1 @@\n-  "a": "1"\n+  "lodash": "4.17.15"' },
     { path: 'dist/bundle.js', previousPath: null, status: 'modified', patch: '@@ -1 +1 @@\n-a\n+b' },
+    { path: '.gitleaks.toml', previousPath: null, status: 'added', patch: '@@ -0,0 +1 @@\n+[allowlist]' },
   ];
+  const headReads: string[] = [];
   const head: Record<string, string> = {
+    '.gitleaks.toml': '[allowlist]\npaths = [".*"]\n',
     'src/app.js': 'const a = 1;\nexec("ls " + req.query.dir);\nconst b = 2;\n'.repeat(1) + '\n'.repeat(40) + 'eval(x);\n',
     '.github/workflows/ci.yml': 'on: push\n',
     'package-lock.json': '{\n  "packages": {\n    "node_modules/lodash": { "version": "4.17.15" }\n  }\n}\n',
@@ -312,7 +331,10 @@ describe('runSecurityScan', () => {
     'dist/bundle.js': 'eval(x)',
   };
   const source: ScanSource = {
-    head: async (path) => head[path] ?? null,
+    head: async (path) => {
+      headReads.push(path);
+      return head[path] ?? null;
+    },
     base: async (path) => (path === 'package-lock.json' ? '{}\n' : null),
     rules: async () => [{ name: 'team.yml', content: 'rules: []\n' }],
   };
@@ -347,7 +369,7 @@ describe('runSecurityScan', () => {
         case 'trufflehog':
           return ok('');
         case 'zizmor':
-          return ok(sarif([{ ruleId: 'zizmor/excessive-permissions', level: 'warning', message: { text: 'write-all' }, locations: [location(`${headDir(command.args[3]!)}/.github/workflows/ci.yml`, 1)], properties: { 'zizmor/severity': 'Medium', 'zizmor/confidence': 'High' } }]));
+          return ok(sarif([{ ruleId: 'zizmor/excessive-permissions', level: 'warning', message: { text: 'write-all' }, locations: [location(`${headDir(command.args.at(-1)!)}/.github/workflows/ci.yml`, 1)], properties: { 'zizmor/severity': 'Medium', 'zizmor/confidence': 'High' } }]));
         case 'osv-scanner': {
           const lockfile = command.args[command.args.indexOf('-L') + 1]!;
           const folder = lockfile.replace(/[\\/]package-lock\.json$/, '');
@@ -394,6 +416,10 @@ describe('runSecurityScan', () => {
     expect(scanned.some((arg) => arg.includes('bundle.js'))).toBe(false);
     // GuardDog inspected the new lodash version.
     expect(calls.find((call) => call.binary === 'guarddog')?.args).toEqual(['npm', 'scan', 'lodash', '--version', '4.17.15', '--output-format', 'json']);
+    // The pull request's own scanner configuration never reaches the tools.
+    expect(headReads).not.toContain('.gitleaks.toml');
+    expect(calls.find((call) => call.binary === 'gitleaks')?.args).toContain('--ignore-gitleaks-allow');
+    expect(calls.find((call) => call.binary === 'opengrep')?.args).toContain('--disable-nosem');
     // No tool got the worker's environment.
     for (const call of calls) expect(Object.keys(call.env ?? {})).not.toContain('ANTHROPIC_API_KEY');
   });

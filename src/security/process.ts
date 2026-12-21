@@ -57,7 +57,14 @@ export function scannerEnv(home: string, extra: Record<string, string> = {}): Re
   };
 }
 
-/** Runs a scanner with a timeout and an output cap; kills it (and only it) when either is hit. */
+/** Process groups exist on POSIX only; on Windows (development) only the tool itself is killed. */
+const OWN_GROUP = process.platform !== 'win32';
+
+/**
+ * Runs a scanner with a timeout and an output cap. The tool runs in its own process group, and when
+ * either limit is hit the whole group is killed and the promise settles at once: helpers the tool
+ * started cannot keep the job waiting by holding its output pipes open.
+ */
 export const runTool: ToolRunner = (command) =>
   new Promise((resolve, reject) => {
     const maxOutput = command.maxOutputBytes ?? DEFAULT_MAX_OUTPUT;
@@ -66,21 +73,41 @@ export const runTool: ToolRunner = (command) =>
       env: command.env ?? scannerEnv(command.cwd),
       stdio: ['ignore', 'pipe', 'pipe'],
       windowsHide: true,
+      detached: OWN_GROUP,
     });
     const out: Buffer[] = [];
     let outBytes = 0;
     let stderr = '';
-    let timedOut = false;
     let settled = false;
-    const timer = setTimeout(() => {
-      timedOut = true;
-      child.kill('SIGKILL');
-    }, command.timeoutMs);
+
+    const killGroup = (): void => {
+      try {
+        if (OWN_GROUP && child.pid !== undefined) process.kill(-child.pid, 'SIGKILL');
+        else child.kill('SIGKILL');
+      } catch {
+        // Already gone.
+      }
+    };
+    const settle = (finish: () => void): void => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      finish();
+    };
+    /** Stops the tool and everything it started, then fails the run. */
+    const abort = (error: Error): void => {
+      killGroup();
+      child.stdout.destroy();
+      child.stderr.destroy();
+      settle(() => reject(error));
+    };
+
+    const timer = setTimeout(() => abort(new ToolTimeoutError(command.binary, command.timeoutMs)), command.timeoutMs);
 
     child.stdout.on('data', (chunk: Buffer) => {
       outBytes += chunk.length;
       if (outBytes > maxOutput) {
-        child.kill('SIGKILL');
+        abort(new Error(`${command.binary} wrote more than ${maxOutput} bytes`));
         return;
       }
       out.push(chunk);
@@ -89,23 +116,12 @@ export const runTool: ToolRunner = (command) =>
       if (stderr.length < MAX_STDERR) stderr += chunk.toString('utf8');
     });
     child.on('error', (error: NodeJS.ErrnoException) => {
-      clearTimeout(timer);
-      if (settled) return;
-      settled = true;
-      reject(error.code === 'ENOENT' ? new ToolUnavailableError(command.binary) : error);
+      settle(() => reject(error.code === 'ENOENT' ? new ToolUnavailableError(command.binary) : error));
     });
+    // Helpers left running after the tool exited have nothing more to do, and they would keep the
+    // pipes (and so 'close') open. What they already wrote stays readable.
+    child.on('exit', killGroup);
     child.on('close', (code) => {
-      clearTimeout(timer);
-      if (settled) return;
-      settled = true;
-      if (timedOut) {
-        reject(new ToolTimeoutError(command.binary, command.timeoutMs));
-        return;
-      }
-      if (outBytes > maxOutput) {
-        reject(new Error(`${command.binary} wrote more than ${maxOutput} bytes`));
-        return;
-      }
-      resolve({ stdout: Buffer.concat(out).toString('utf8'), stderr: stderr.slice(0, MAX_STDERR), code });
+      settle(() => resolve({ stdout: Buffer.concat(out).toString('utf8'), stderr: stderr.slice(0, MAX_STDERR), code }));
     });
   });

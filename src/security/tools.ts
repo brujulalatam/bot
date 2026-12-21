@@ -63,6 +63,30 @@ const NOT_FOR_SECRETS = matcher([
   '**/Gemfile.lock',
 ]);
 
+/**
+ * Configuration and ignore files of the tools. A pull request must not be able to switch off the scan
+ * of its own changes, so these are never written to the workspace (the tools then use their
+ * defaults), and the tools are told not to honor inline suppression comments where they can be.
+ */
+export const SCANNER_CONFIG_FILES = picomatch(
+  [
+    '.gitleaks.toml',
+    '.gitleaksignore',
+    '.semgrepignore',
+    'zizmor.y?(a)ml',
+    '.trivyignore',
+    '.trivyignore.yaml',
+    'trivy.y?(a)ml',
+    '.hadolint.y?(a)ml',
+    '.shellcheckrc',
+    '.bandit',
+    '.poutine.y?(a)ml',
+    'poutine.y?(a)ml',
+    'actionlint.y?(a)ml',
+  ],
+  { dot: true, basename: true },
+);
+
 const absolute = (workspace: Workspace, path: string): string => join(workspace.head, ...path.split('/'));
 const outFile = (workspace: Workspace, name: string): string => join(workspace.home, name);
 
@@ -101,7 +125,12 @@ const gitleaks: CodeScanner = {
     const report = outFile(workspace, 'gitleaks.sarif');
     const output = await context.run({
       binary: 'gitleaks',
-      args: ['dir', workspace.head, '--report-format', 'sarif', '--report-path', report, '--no-banner', '--redact=100', '--exit-code', '0', '--log-level', 'error', '--max-target-megabytes', '5'],
+      args: [
+        'dir', workspace.head, '--report-format', 'sarif', '--report-path', report, '--no-banner', '--redact=100', '--exit-code', '0',
+        '--log-level', 'error', '--max-target-megabytes', '5',
+        // A pull request must not be able to hide its own secret with a `gitleaks:allow` comment.
+        '--ignore-gitleaks-allow', '--gitleaks-ignore-path', workspace.home,
+      ],
       cwd: workspace.home,
       timeoutMs: context.timeoutMs,
       env: scannerEnv(workspace.home),
@@ -167,7 +196,7 @@ const trufflehog: CodeScanner = {
     // --no-verification: a found credential is never sent to its provider.
     const output = await context.run({
       binary: 'trufflehog',
-      args: ['filesystem', workspace.head, '--json', '--no-verification', '--no-update', '--log-level=-1'],
+      args: ['filesystem', workspace.head, '--json', '--no-verification', '--no-update', '--log-level=-1', '--no-ignore-tag'],
       cwd: workspace.home,
       timeoutMs: context.timeoutMs,
       env: scannerEnv(workspace.home),
@@ -205,7 +234,11 @@ async function runOpengrep(
   const report = outFile(workspace, `${name}.sarif`);
   const output = await context.run({
     binary: 'opengrep',
-    args: ['scan', '--config', config, '--sarif', '--output', report, '--quiet', '--timeout', '30', '--max-target-bytes', '2000000', '--jobs', '2', ...targets.map((path) => absolute(workspace, path))],
+    args: [
+      'scan', '--config', config, '--sarif', '--output', report, '--quiet', '--timeout', '30', '--max-target-bytes', '2000000', '--jobs', '2',
+      '--disable-nosem',
+      ...targets.map((path) => absolute(workspace, path)),
+    ],
     cwd: workspace.home,
     timeoutMs: context.timeoutMs,
     env: scannerEnv(workspace.home),
@@ -250,7 +283,7 @@ const bandit: CodeScanner = {
     const report = outFile(workspace, 'bandit.sarif');
     const output = await context.run({
       binary: 'bandit',
-      args: ['-f', 'sarif', '-o', report, '-q', '--exit-zero', ...targets.map((path) => absolute(workspace, path))],
+      args: ['-f', 'sarif', '-o', report, '-q', '--exit-zero', '--ignore-nosec', ...targets.map((path) => absolute(workspace, path))],
       cwd: workspace.home,
       timeoutMs: context.timeoutMs,
       env: scannerEnv(workspace.home),
@@ -281,7 +314,7 @@ const zizmor: CodeScanner = {
     // --offline: no GitHub token is handed to it, and it makes no network calls.
     const output = await context.run({
       binary: 'zizmor',
-      args: ['--format', 'sarif', '--offline', ...targets.map((path) => absolute(workspace, path))],
+      args: ['--format', 'sarif', '--offline', '--no-config', '--no-ignores', ...targets.map((path) => absolute(workspace, path))],
       cwd: workspace.home,
       timeoutMs: context.timeoutMs,
       env: scannerEnv(workspace.home),
@@ -399,7 +432,7 @@ const hadolint: CodeScanner = {
     const { workspace } = context;
     const output = await context.run({
       binary: 'hadolint',
-      args: ['-f', 'sarif', '--no-fail', ...targets.map((path) => absolute(workspace, path))],
+      args: ['-f', 'sarif', '--no-fail', '--disable-ignore-pragma', ...targets.map((path) => absolute(workspace, path))],
       cwd: workspace.home,
       timeoutMs: context.timeoutMs,
       env: scannerEnv(workspace.home),
@@ -462,7 +495,7 @@ const shellcheck: CodeScanner = {
     const { workspace } = context;
     const output = await context.run({
       binary: 'shellcheck',
-      args: ['-f', 'json1', '-S', 'warning', ...targets.map((path) => absolute(workspace, path))],
+      args: ['-f', 'json1', '-S', 'warning', '--norc', ...targets.map((path) => absolute(workspace, path))],
       cwd: workspace.home,
       timeoutMs: context.timeoutMs,
       env: scannerEnv(workspace.home),
@@ -488,7 +521,10 @@ const trivy: CodeScanner = {
     // --skip-check-update: the checks embedded in the pinned binary; nothing is downloaded at scan time.
     const output = await context.run({
       binary: 'trivy',
-      args: ['config', '--format', 'sarif', '--output', report, '--quiet', '--exit-code', '0', '--skip-check-update', '--cache-dir', join(workspace.home, 'trivy'), workspace.head],
+      args: [
+        'config', '--format', 'sarif', '--output', report, '--quiet', '--exit-code', '0', '--skip-check-update', '--skip-version-check',
+        '--disable-telemetry', '--cache-dir', join(workspace.home, 'trivy'), workspace.head,
+      ],
       cwd: workspace.home,
       timeoutMs: context.timeoutMs,
       env: scannerEnv(workspace.home),
