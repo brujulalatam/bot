@@ -2,7 +2,7 @@ import { readFile, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import picomatch from 'picomatch';
 import { LineCounter, parseAllDocuments, visit } from 'yaml';
-import { type ToolRunner, scannerEnv } from '@/security/process';
+import { type ToolRunner, offlineEnv } from '@/security/process';
 import { type SarifResult, levelSeverity, parseSarif, repositoryPath, sarifErrors, severityWord, tidyMessage } from '@/security/sarif';
 import type { ScanHit, ScanSeverity } from '@/security/types';
 import type { Workspace } from '@/security/workspace';
@@ -119,13 +119,34 @@ function disablesShellcheck(value: string): boolean {
   return false;
 }
 
+/** Terraform and OpenTofu files, in HCL or JSON. */
+const TERRAFORM_HCL = /\.(tf|tofu)$/i;
+const TERRAFORM_JSON = /\.(tf|tofu)\.json$/i;
+/** `source = "…"` and `"source": "…"`, escapes included; the alternatives cannot overlap, so matching is linear. */
+const HCL_SOURCE = /(\bsource\s*=\s*)"((?:[^"\\\n]|\\.)*)"/g;
+const JSON_SOURCE = /("source"\s*:\s*)"((?:[^"\\\n]|\\.)*)"/g;
+/** Where remote module sources point in the scan copy: a local folder that does not exist. */
+const NO_MODULE = '"./lyzard-remote-module"';
+
+/**
+ * Points every `source` that is not a local path at a folder that does not exist. Trivy resolves the
+ * remote modules a Terraform file names (the registry protocol reaches whatever host it names) and no
+ * option of `trivy config` turns that off, so it never gets one to resolve. Provider sources are
+ * rewritten too, which changes nothing in the scan. Only line contents change, never line numbers.
+ */
+export function localizeModuleSources(path: string, text: string): string {
+  const pattern = TERRAFORM_JSON.test(path) ? JSON_SOURCE : TERRAFORM_HCL.test(path) ? HCL_SOURCE : null;
+  if (!pattern) return text;
+  return text.replace(pattern, (match: string, prefix: string, value: string) => (/^\.{1,2}[\\/]/.test(value) ? match : `${prefix}${NO_MODULE}`));
+}
+
 /**
  * The copy of a changed file the tools read. Besides `disarmSuppressions`, a `.gitleaksignore` at the
  * root (which Gitleaks reads from the folder it scans, whatever `--gitleaks-ignore-path` says) has
  * every line commented out: still scanned for secrets, never applied.
  */
 export function scanCopy(path: string, text: string): string {
-  const disarmed = disarmSuppressions(text);
+  const disarmed = disarmSuppressions(localizeModuleSources(path, text));
   return path === '.gitleaksignore' ? disarmed.replace(/^(?=.)/gm, '#') : disarmed;
 }
 
@@ -202,7 +223,7 @@ const gitleaks: CodeScanner = {
       ],
       cwd: workspace.home,
       timeoutMs: context.timeoutMs,
-      env: scannerEnv(workspace.home),
+      env: offlineEnv(workspace.home),
     });
     const text = requireOutput('gitleaks', await readOutput(report), output.stderr, output.code);
     const wanted = new Set(targets);
@@ -268,7 +289,7 @@ const trufflehog: CodeScanner = {
       args: ['filesystem', workspace.head, '--json', '--no-verification', '--no-update', '--log-level=-1', '--no-ignore-tag'],
       cwd: workspace.home,
       timeoutMs: context.timeoutMs,
-      env: scannerEnv(workspace.home),
+      env: offlineEnv(workspace.home),
     });
     if (output.code !== 0 && output.stdout.trim() === '') requireOutput('trufflehog', '', output.stderr, output.code);
     const wanted = new Set(targets);
@@ -310,7 +331,7 @@ async function runOpengrep(
     ],
     cwd: workspace.home,
     timeoutMs: context.timeoutMs,
-    env: scannerEnv(workspace.home),
+    env: offlineEnv(workspace.home),
   });
   const text = requireOutput('opengrep', await readOutput(report), output.stderr, output.code);
   return {
@@ -355,7 +376,7 @@ const bandit: CodeScanner = {
       args: ['-f', 'sarif', '-o', report, '-q', '--exit-zero', '--ignore-nosec', ...targets.map((path) => absolute(workspace, path))],
       cwd: workspace.home,
       timeoutMs: context.timeoutMs,
-      env: scannerEnv(workspace.home),
+      env: offlineEnv(workspace.home),
     });
     const text = requireOutput('bandit', await readOutput(report), output.stderr, output.code);
     const hits = parseSarif(text, {
@@ -386,7 +407,7 @@ const zizmor: CodeScanner = {
       args: ['--format', 'sarif', '--offline', '--no-config', '--no-ignores', ...targets.map((path) => absolute(workspace, path))],
       cwd: workspace.home,
       timeoutMs: context.timeoutMs,
-      env: scannerEnv(workspace.home),
+      env: offlineEnv(workspace.home),
     });
     const text = requireOutput('zizmor', output.stdout, output.stderr, output.code);
     const hits = parseSarif(text, {
@@ -457,7 +478,7 @@ const actionlint: CodeScanner = {
       args: ['-format', '{{json .}}', '-no-color', '-config-file', await trustedConfig(workspace, 'actionlint.yaml'), ...targets],
       cwd: workspace.head,
       timeoutMs: context.timeoutMs,
-      env: scannerEnv(workspace.home),
+      env: offlineEnv(workspace.home),
     });
     // Exit 1 means "found problems"; anything above is a failure of the tool itself.
     if ((output.code ?? 2) > 1) requireOutput('actionlint', '', output.stderr, output.code);
@@ -495,7 +516,7 @@ const poutine: CodeScanner = {
       args: ['analyze_local', workspace.head, '--format', 'sarif', '--quiet', '--disable-version-check', '--config', await trustedConfig(workspace, 'poutine.yml')],
       cwd: workspace.home,
       timeoutMs: context.timeoutMs,
-      env: scannerEnv(workspace.home),
+      env: offlineEnv(workspace.home),
     });
     const text = requireOutput('poutine', output.stdout, output.stderr, output.code);
     const wanted = new Set(targets);
@@ -529,7 +550,7 @@ const hadolint: CodeScanner = {
       ],
       cwd: workspace.home,
       timeoutMs: context.timeoutMs,
-      env: scannerEnv(workspace.home),
+      env: offlineEnv(workspace.home),
     });
     const text = requireOutput('hadolint', output.stdout, output.stderr, output.code);
     const hits = parseSarif(text, {
@@ -592,7 +613,7 @@ const shellcheck: CodeScanner = {
       args: ['-f', 'json1', '-S', 'warning', '--norc', ...targets.map((path) => absolute(workspace, path))],
       cwd: workspace.home,
       timeoutMs: context.timeoutMs,
-      env: scannerEnv(workspace.home),
+      env: offlineEnv(workspace.home),
     });
     if ((output.code ?? 2) > 1) requireOutput('shellcheck', '', output.stderr, output.code);
     const hits = parseShellcheck(output.stdout, workspace.head);
@@ -612,9 +633,11 @@ const trivy: CodeScanner = {
   async scan(context, targets) {
     const { workspace } = context;
     const report = outFile(workspace, 'trivy.sarif');
-    // --skip-check-update: the checks embedded in the pinned binary. `trivy config` has no --offline-scan
-    // (it exits with "unknown flag") and needs none: it does not fetch the remote Terraform modules a pull
-    // request names (checked against a local server and with no network). Nothing is downloaded.
+    // --skip-check-update: the checks embedded in the pinned binary. Trivy looks up the remote Terraform
+    // modules a file names through the registry protocol, and no option stops it (`trivy config` rejects
+    // --offline-scan; on `trivy fs` it does not stop the lookup either): the scan copy has no remote module
+    // source left (localizeModuleSources), and the tool runs behind a dead proxy (offlineEnv). The smoke
+    // test in CI fails if Trivy connects to a module source again.
     const output = await context.run({
       binary: 'trivy',
       args: [
@@ -623,7 +646,7 @@ const trivy: CodeScanner = {
       ],
       cwd: workspace.home,
       timeoutMs: context.timeoutMs,
-      env: scannerEnv(workspace.home),
+      env: offlineEnv(workspace.home),
     });
     const text = requireOutput('trivy', await readOutput(report), output.stderr, output.code);
     const wanted = new Set(targets);

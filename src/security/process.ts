@@ -57,6 +57,28 @@ export function scannerEnv(home: string, extra: Record<string, string> = {}): Re
   };
 }
 
+/** A proxy nothing listens on. */
+const DEAD_PROXY = 'http://127.0.0.1:9';
+
+/**
+ * The environment of a tool that must work offline: `scannerEnv` plus a proxy nothing listens on, so a
+ * tool that tries to reach a host a pull request names (a Terraform registry, a chart repository…)
+ * fails at once instead of making the worker send the request. Only loopback, where nothing of the
+ * worker listens, is reached directly. OSV-Scanner and GuardDog, which need the network, do not get it.
+ */
+export function offlineEnv(home: string): Record<string, string> {
+  return scannerEnv(home, {
+    HTTP_PROXY: DEAD_PROXY,
+    HTTPS_PROXY: DEAD_PROXY,
+    ALL_PROXY: DEAD_PROXY,
+    http_proxy: DEAD_PROXY,
+    https_proxy: DEAD_PROXY,
+    all_proxy: DEAD_PROXY,
+    NO_PROXY: '',
+    no_proxy: '',
+  });
+}
+
 /** Process groups exist on POSIX only; on Windows (development) only the tool itself is killed. */
 const OWN_GROUP = process.platform !== 'win32';
 

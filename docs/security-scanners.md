@@ -84,8 +84,12 @@ Most tools run offline. These do not:
   packages from `packages.ecosyste.ms` once a month, and a failed refresh is harmless.
 - The **GitHub** sources call the GitHub API with the installation token.
 
-Trivy does not fetch the Terraform modules a pull request points at (checked against a local server and
-with no network at all), and it runs with its update check, version notice and telemetry off.
+Every other tool runs offline, behind a proxy nothing listens on: a tool that tries to reach a host a pull
+request names fails at once instead of making the worker send the request. Trivy needs more than that: it
+looks up the remote Terraform modules a file names through the registry protocol (a request to whatever host
+the `source` names), and no option of `trivy config` stops it. In the copy Trivy reads, every `source` that is
+not a local path points at a folder that does not exist. The smoke test in CI listens on the port its fixture's
+remote modules, Helm chart repository and Ansible role name, and fails if any tool connects.
 
 Turn them off per repository with `security.dependencies: false`, `security.malicious_packages: false` or
 `security.github_alerts: false`.

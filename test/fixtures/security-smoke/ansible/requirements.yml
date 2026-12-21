@@ -1,0 +1,7 @@
+# Security smoke test input: the role's source is the port the smoke test watches.
+roles:
+  - src: http://127.0.0.1:47123/role.tar.gz
+    name: remote_role
+collections:
+  - name: http://127.0.0.1:47123/collection.tar.gz
+    type: url
