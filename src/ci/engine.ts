@@ -77,12 +77,31 @@ export function restoreEdit(edit: SearchReplaceEdit): SearchReplaceEdit {
   return { path: restoreAttribute(edit.path), find: restoreTags(edit.find), replace: restoreTags(edit.replace) };
 }
 
+/** Directories CI, git hooks or dev containers run on their own. */
+const CI_DIRECTORIES = /(?:^|\/)(?:\.github|\.circleci|\.buildkite|\.gitlab|\.husky|\.githooks|\.devcontainer|gradle\/wrapper)\//i;
+/** Files CI or the build runs on their own: pipelines, containers, task runners, manifests, lockfiles, package manager settings. */
+const CI_FILE_NAMES =
+  /^(?:\.gitlab-ci\.ya?ml|\.travis\.ya?ml|azure-pipelines\.ya?ml|bitbucket-pipelines\.ya?ml|jenkinsfile|\.gitmodules|\.pre-commit-config\.ya?ml|(?:[\w.-]+\.)?dockerfile|dockerfile\.[\w.-]+|containerfile|(?:docker-)?compose(?:\.[\w-]+)?\.ya?ml|makefile|gnumakefile|justfile|taskfile\.ya?ml|rakefile|package\.json|package-lock\.json|npm-shrinkwrap\.json|yarn\.lock|pnpm-lock\.yaml|pnpm-workspace\.yaml|bun\.lockb?|\.npmrc|\.yarnrc(?:\.yml)?|\.pnpmfile\.cjs|pyproject\.toml|setup\.py|setup\.cfg|conftest\.py|noxfile\.py|tox\.ini|pipfile(?:\.lock)?|poetry\.lock|uv\.lock|requirements[\w.-]*\.(?:txt|in)|cargo\.toml|cargo\.lock|build\.rs|go\.mod|go\.sum|gemfile(?:\.lock)?|[\w.-]+\.gemspec|pom\.xml|(?:build|settings)\.gradle(?:\.kts)?|gradle\.properties|gradlew(?:\.bat)?|composer\.json|composer\.lock|\.envrc)$/i;
+
+/**
+ * A path Lyzard may write: inside the repository (relative, no `..`, `.git` or backslashes) and not a
+ * file CI or the build runs on its own with the repository's secrets. Model edits come from prompts
+ * that hold untrusted text, so a workflow or an install script is never written from them.
+ */
+export function editablePath(path: string): boolean {
+  if (path === '' || path.startsWith('/') || path.includes('\\') || path.includes('\0')) return false;
+  const parts = path.split('/');
+  if (parts.some((part) => part === '' || part === '.' || part === '..' || part.toLowerCase() === '.git')) return false;
+  return !CI_DIRECTORIES.test(path) && !CI_FILE_NAMES.test(parts.at(-1) ?? '');
+}
+
 /**
  * Dry-runs every edit against the files Claude saw; a group with any invalid edit gets none. New
- * code shaped like a credential is invalid too (see `containsSecret`).
+ * code shaped like a credential is invalid too (see `containsSecret`), and so is any path outside
+ * the repository or that CI or the build runs on its own (see `editablePath`).
  */
 export function validateEdits(edits: SearchReplaceEdit[], files: Map<string, string>): boolean {
-  if (edits.some((edit) => containsSecret(edit.replace))) return false;
+  if (edits.some((edit) => !editablePath(edit.path) || containsSecret(edit.replace))) return false;
   const working = new Map(files);
   for (const edit of edits) {
     const current = working.has(edit.path) ? working.get(edit.path)! : null;
