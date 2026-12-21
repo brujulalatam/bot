@@ -3,6 +3,7 @@ import type { Logger } from '@/core/logger';
 import type { DashboardContext, PullStatusStore } from '@/dashboard/store';
 import type { RenderOptions } from '@/dashboard/render';
 import type { RepoConfig } from '@/config/repo-config';
+import type { InstallationAccess } from '@/github/installations';
 import type { Octokit, PrRef } from '@/github/types';
 import type { SymbolCache } from '@/graph/cache';
 import type { FixStore } from '@/fix/store';
@@ -28,6 +29,8 @@ export interface AppDeps {
   fixes: FixStore;
   /** "At most once per interval" marks (merged branch sweep, auto-merge notices), kept by the backend. */
   throttles: ThrottleStore;
+  /** Which installations an admin approved, for the sweeps over every repository. */
+  installations: InstallationAccess;
   /** Where a summary of each saved dashboard goes (the backend, for the dashboard app). */
   pulls: PullStatusStore | null;
   /** The GitHub App slug, e.g. "lyzard". */

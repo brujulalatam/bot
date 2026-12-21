@@ -1,6 +1,7 @@
 import type { App } from 'octokit';
 import type { PrJobContext } from '@/app/deps';
 import type { Logger } from '@/core/logger';
+import { type InstallationAccess, enabledRepositories } from '@/github/installations';
 import { hasWriteAccess } from '@/github/permissions';
 import { type Octokit, type RepoRef, isStatus } from '@/github/types';
 import { reviewPullRequest } from '@/jobs/review';
@@ -63,11 +64,11 @@ export async function ensureReviewLabel(octokit: Octokit, repo: RepoRef): Promis
   }
 }
 
-/** Makes sure every repository Lyzard is installed on has the review label (run once at startup). */
-export async function ensureReviewLabels(app: App, logger: Logger): Promise<void> {
+/** Makes sure every repository of the enabled installations has the review label (at startup and after an approval). */
+export async function ensureReviewLabels(app: App, access: InstallationAccess, logger: Logger): Promise<void> {
   let checked = 0;
   let created = 0;
-  for await (const { octokit, repository } of app.eachRepository.iterator()) {
+  for await (const { octokit, repository } of enabledRepositories(app, access, logger)) {
     if (checked >= MAX_LABEL_SWEEP) break;
     checked += 1;
     if (repository.archived) continue;

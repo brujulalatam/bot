@@ -124,6 +124,13 @@ export class BackendClient {
     return (await this.request<EnqueueResult>('POST', '/v1/bot/jobs', { body: job, retry: job.dedupeKey !== undefined })).data;
   }
 
+  // Installations.
+
+  /** The installations an admin approved; Lyzard does nothing in any other one. */
+  async enabledInstallations(): Promise<ReadonlySet<number>> {
+    return new Set((await this.request<{ enabled: number[] }>('GET', '/v1/bot/installations')).data.enabled);
+  }
+
   // Project reports.
 
   async getReport(id: string): Promise<ProjectReport | null> {

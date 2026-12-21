@@ -119,10 +119,10 @@ export async function dispatchJob(job: LeasedJob, github: GitHubApp, deps: AppDe
       return;
     }
     case JOB.sweepBranches:
-      await sweepAllRepositories(github.app, deps.throttles, deps.logger);
+      await sweepAllRepositories(github.app, deps.installations, deps.throttles, deps.logger);
       return;
     case JOB.sweepLabels:
-      await ensureReviewLabels(github.app, deps.logger);
+      await ensureReviewLabels(github.app, deps.installations, deps.logger);
       return;
   }
 }

@@ -1,6 +1,7 @@
 import type { App } from 'octokit';
 import type { RepoConfig } from '@/config/repo-config';
 import type { Logger } from '@/core/logger';
+import { type InstallationAccess, enabledRepositories } from '@/github/installations';
 import { loadRepoConfig } from '@/github/repo-context';
 import { type Octokit, type RepoRef, isStatus } from '@/github/types';
 
@@ -171,12 +172,12 @@ export async function sweepRepository(
 }
 
 /**
- * Sweeps every installed repository that asks for it; logs and moves on when one fails. The backend
+ * Sweeps every repository of the enabled installations that asks for it; logs and moves on when one fails. The backend
  * schedules it (the `sweep.branches` job, every six hours); each repository is swept once a day at most.
  */
-export async function sweepAllRepositories(app: App, throttles: ThrottleStore, logger: Logger): Promise<void> {
+export async function sweepAllRepositories(app: App, access: InstallationAccess, throttles: ThrottleStore, logger: Logger): Promise<void> {
   let checked = 0;
-  for await (const { octokit, repository } of app.eachRepository.iterator()) {
+  for await (const { octokit, repository } of enabledRepositories(app, access, logger)) {
     if (checked >= MAX_SWEEP_REPOSITORIES) break;
     checked += 1;
     if (repository.archived) continue;

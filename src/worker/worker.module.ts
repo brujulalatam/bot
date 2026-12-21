@@ -3,6 +3,7 @@ import { Module } from '@nestjs/common';
 import type { AppDeps } from '@/app/deps';
 import { APP_DEPS, BOT_ENV, GITHUB_APP, LEDGER, LOGGER } from '@/app/tokens';
 import { BackendModule } from '@/backend/backend.module';
+import { BackendClient } from '@/backend/client';
 import { BackendFixStore, BackendJobEnqueuer, BackendProjectStore, BackendPullStatusStore, BackendThrottleStore } from '@/backend/stores';
 import type { ServerEnv } from '@/config/env';
 import type { Logger } from '@/core/logger';
@@ -23,7 +24,7 @@ import { WorkerService } from '@/worker/worker.service';
   providers: [
     {
       provide: APP_DEPS,
-      inject: [BOT_ENV, LOGGER, GITHUB_APP, LEDGER, LLM_CLIENT, ModelRouter, BackendJobEnqueuer, BackendProjectStore, BackendFixStore, BackendThrottleStore, BackendPullStatusStore],
+      inject: [BOT_ENV, LOGGER, GITHUB_APP, LEDGER, LLM_CLIENT, ModelRouter, BackendJobEnqueuer, BackendProjectStore, BackendFixStore, BackendThrottleStore, BackendPullStatusStore, BackendClient],
       useFactory: (
         env: ServerEnv,
         logger: Logger,
@@ -36,6 +37,7 @@ import { WorkerService } from '@/worker/worker.service';
         fixes: BackendFixStore,
         throttles: BackendThrottleStore,
         pulls: BackendPullStatusStore,
+        installations: BackendClient,
       ): AppDeps => ({
         llm,
         router,
@@ -46,6 +48,7 @@ import { WorkerService } from '@/worker/worker.service';
         fixes,
         throttles,
         pulls,
+        installations,
         appSlug: github.slug,
         botLogin: `${github.slug}[bot]`,
         mention: `@${github.slug}`,
