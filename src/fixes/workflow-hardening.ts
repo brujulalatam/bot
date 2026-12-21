@@ -96,7 +96,7 @@ const WRITE_ACTIONS = [
   'thollander/actions-comment-pull-request', 'dependabot/fetch-metadata', 'cycjimmy/semantic-release-action', 'pypa/gh-action-pypi-publish',
 ];
 const WRITE_TEXT =
-  /\bgit\s+(?:push|fetch|pull|ls-remote|lfs|submodule)\b|\bgh\s+(?:pr|release|issue|api|workflow|label|repo|secret|variable)\b|\b(?:npm|pnpm|yarn|cargo|gem)\s+publish\b|\bdocker\s+push\b|--push\b|\btwine\s+upload\b|\bsecrets\.GITHUB_TOKEN\b|\bgithub\.token\b|\bid-token\b/i;
+  /\bgit\s+(?:push|fetch|pull|ls-remote|lfs|submodule)\b|\bgh\s+(?:pr|release|issue|api|workflow|label|repo|secret|variable)\b|\b(?:npm|pnpm|yarn|cargo|gem)\s+publish\b|\bdocker\s+push\b|--push\b|\btwine\s+upload\b|\bsecrets\.GITHUB_TOKEN\b|\bgithub\.token\b|\bid-token\b|\b(?:semantic-release|release-it|goreleaser)\b|\blerna\s+(?:publish|version)\b|\bcargo\s+release\b|\bchangeset\s+publish\b/i;
 
 function writeSignal(text: string, uses: string[]): string | null {
   const action = uses.find((value) => WRITE_ACTIONS.some((prefix) => value.toLowerCase().startsWith(prefix.toLowerCase())));
