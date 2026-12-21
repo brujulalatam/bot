@@ -214,7 +214,9 @@ const DIST_TAG = /^[a-z][a-z0-9-]{0,39}$/i;
  */
 export function isVersionSpec(value: unknown): boolean {
   if (typeof value !== 'string' || value.length === 0 || value.length > 64) return false;
-  if (/\.(tgz|tar|tar\.gz)$/i.test(value)) return false;
+  // npm reads a spec ending in /[.](?:tgz|tar.gz|tar)$/i (any character between tar and gz) as a tarball
+  // file: refuse .tgz and .tar anywhere, which is stricter.
+  if (/[.](?:tgz|tar)/i.test(value)) return false;
   if (DIST_TAG.test(value)) return true;
   return value.split('||').every((set) => {
     const tokens = set.trim().split(/\s+/);

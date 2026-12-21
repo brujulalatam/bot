@@ -159,7 +159,7 @@ describe('isVersionSpec', () => {
   it('takes registry versions, ranges and dist tags, and nothing npm reads as a file, git, URL or alias', () => {
     for (const spec of ['4.1.0', '^1.2.3', '~1.2', '>=2 <3', '1.x', '*', '1.0.0 - 2.0.0', '^1.0.0 || ^2.0.0', '1.0.0-rc.1', 'latest', 'next'])
       expect(isVersionSpec(spec), spec).toBe(true);
-    for (const spec of ['.', '..', 'evil.tgz', '1.0.0-a.tgz', 'x.tar', 'file:../x', 'github:a/b', 'a/b', 'npm:zod@4', 'workspace:*', 'link:x', 'https://x', 'git+ssh://x', '~/x', '', '1.0.0 -', '^1 garbage!'])
+    for (const spec of ['.', '..', 'evil.tgz', '1.0.0-a.tgz', 'x.tar', '1.0.0-a.tar-gz', '1.0.0-a.TARxgz', '1.0.0+b.tar.gz', 'file:../x', 'github:a/b', 'a/b', 'npm:zod@4', 'workspace:*', 'link:x', 'https://x', 'git+ssh://x', '~/x', '', '1.0.0 -', '^1 garbage!'])
       expect(isVersionSpec(spec), spec).toBe(false);
   });
 });
