@@ -264,11 +264,14 @@ export async function runFixJob(octokit: Octokit, deps: AppDeps, installationId:
       // No model: the edits a person read as a diff, committed only if they still give that diff.
       for (const finding of present) {
         const before = new Map<string, string>();
+        let unreadable = false;
         for (const path of new Set(choice.edits.map((edit) => edit.path))) {
-          const text = existing.has(path) ? await read(path) : null;
-          if (text !== null) before.set(path, text);
+          if (!existing.has(path)) continue;
+          const text = await read(path);
+          if (text === null) unreadable = true;
+          else before.set(path, text);
         }
-        const after = applyEdits(choice.edits, before);
+        const after = unreadable ? null : applyEdits(choice.edits, before);
         if (!after || changeDiff(before, after) !== choice.diff) {
           record({ findingId: finding.id, status: 'failed', note: '', problem: 'change-stale' });
           continue;
