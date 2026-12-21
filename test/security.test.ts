@@ -1,4 +1,4 @@
-import { mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { mkdtemp, rm, stat, utimes, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
@@ -25,7 +25,7 @@ import { parseSarif, repositoryPath } from '@/security/sarif';
 import { type ScanFile, type ScanSource, changedLines, lineOf, rankHits, runSecurityScan, touchesChange } from '@/security/scan';
 import { disarmSuppressions, hiddenShellcheckDirectives, iacCopy, opengrepRuleId, scanCopy, parseActionlint, parseShellcheck, parseTruffleHog, repoRuleId, trivyMessage } from '@/security/tools';
 import type { DependencyAdvisory, ScanHit, SecurityScan } from '@/security/types';
-import { safeRelativePath } from '@/security/workspace';
+import { removeStaleWorkspaces, safeRelativePath } from '@/security/workspace';
 
 const ROOT = '/tmp/lyzard-scan-x/head';
 
@@ -113,6 +113,22 @@ describe('safeRelativePath', () => {
   it('accepts plain repository paths only', () => {
     expect(safeRelativePath('src/app.ts')).toBe('src/app.ts');
     for (const bad of ['/etc/passwd', '../x', 'a/../b', 'a//b', 'C:/x', 'a\\b', 'a\0b', './a', '']) expect(safeRelativePath(bad)).toBeNull();
+  });
+});
+
+describe('removeStaleWorkspaces', () => {
+  it('removes scan folders a dead process left behind and keeps recent ones', async () => {
+    const old = await mkdtemp(join(tmpdir(), 'lyzard-scan-'));
+    const fresh = await mkdtemp(join(tmpdir(), 'lyzard-scan-'));
+    try {
+      const past = new Date(Date.now() - 2 * 60 * 60 * 1000);
+      await utimes(old, past, past);
+      await removeStaleWorkspaces(60 * 60 * 1000);
+      await expect(stat(old)).rejects.toThrow();
+      await expect(stat(fresh)).resolves.toBeDefined();
+    } finally {
+      await Promise.all([old, fresh].map((dir) => rm(dir, { recursive: true, force: true })));
+    }
   });
 });
 
