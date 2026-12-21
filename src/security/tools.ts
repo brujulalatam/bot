@@ -1,6 +1,7 @@
 import { readFile, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import picomatch from 'picomatch';
+import { parseAllDocuments, visit } from 'yaml';
 import { type ToolRunner, scannerEnv } from '@/security/process';
 import { type SarifResult, levelSeverity, parseSarif, repositoryPath, sarifErrors, severityWord, tidyMessage } from '@/security/sarif';
 import type { ScanHit, ScanSeverity } from '@/security/types';
@@ -83,15 +84,52 @@ async function trustedConfig(workspace: Workspace, name: keyof typeof TRUSTED_CO
   return path;
 }
 
+/** A ShellCheck directive that turns checks off, as ShellCheck reads it (after YAML decoding). */
+const SHELLCHECK_DISABLE = /shellcheck\s[^\n]*\bdisable=/i;
+
 /**
  * Neutralizes the inline suppressions no tool option can turn off, keeping every line's length so
  * that line and column numbers still match the pull request: `trivy:ignore` and `tfsec:ignore`
  * comments, and ShellCheck directives that disable checks (also inside workflow `run:` scripts).
+ * Deliberately broad: rewriting a harmless mention in the scan copy costs nothing. Forms only a YAML
+ * decoder reveals (escapes, folded lines) are caught afterwards by `hiddenShellcheckDirectives`.
  */
 export function disarmSuppressions(text: string): string {
-  return text
-    .replace(/\b(trivy|tfsec):ignore/gi, '$1-ignore')
-    .replace(/^([ \t]*#[ \t]*)shellcheck(?=[ \t][^\n]*\bdisable=)/gim, '$1lyzard-off');
+  return text.replace(/\b(trivy|tfsec):ignore/gi, '$1-ignore').replace(/shellcheck(?=[^\n]*?disable=)/gi, 'lyzard-off');
+}
+
+/**
+ * The copy of a changed file the tools read. Besides `disarmSuppressions`, a `.gitleaksignore` at the
+ * root (which Gitleaks reads from the folder it scans, whatever `--gitleaks-ignore-path` says) has
+ * every line commented out: still scanned for secrets, never applied.
+ */
+export function scanCopy(path: string, text: string): string {
+  const disarmed = disarmSuppressions(text);
+  return path === '.gitleaksignore' ? disarmed.replace(/^(?=.)/gm, '#') : disarmed;
+}
+
+/**
+ * Lines of a workflow where a ShellCheck directive that turns checks off survives `disarmSuppressions`
+ * because YAML hides it from a plain text match (an escaped or folded string). actionlint would honor
+ * it in the decoded `run:` script, so the review is told instead of staying silent.
+ */
+export function hiddenShellcheckDirectives(text: string): number[] {
+  const lines = new Set<number>();
+  try {
+    for (const document of parseAllDocuments(text, { uniqueKeys: false })) {
+      if (!('contents' in document)) continue;
+      visit(document, {
+        Scalar(_key, node) {
+          if (typeof node.value !== 'string' || !SHELLCHECK_DISABLE.test(node.value)) return;
+          const offset = node.range?.[0] ?? 0;
+          lines.add(text.slice(0, offset).split('\n').length);
+        },
+      });
+    }
+  } catch {
+    // Not YAML a tool can read either.
+  }
+  return [...lines].sort((a, b) => a - b);
 }
 
 const absolute = (workspace: Workspace, path: string): string => join(workspace.head, ...path.split('/'));
@@ -364,11 +402,15 @@ export function parseActionlint(text: string, root: string): ScanHit[] {
     const message = error.message;
     const security = /untrusted|credential|secret|injection/i.test(message);
     const line = Math.max(1, Math.trunc(error.line ?? 1));
+    // ShellCheck findings in `run:` scripts keep their own code and level (as the standalone ShellCheck
+    // run does), so that two of them on one line are not merged into one.
+    const shellcheck = error.kind === 'shellcheck' ? /\b(SC\d+):(error|warning|info|style)\b/.exec(message) : null;
+    const shellcheckSeverity: ScanSeverity = shellcheck?.[2] === 'error' ? 'medium' : shellcheck?.[2] === 'warning' ? 'low' : 'info';
     hits.push({
       tool: 'actionlint',
-      rule: error.kind ?? 'actionlint',
+      rule: shellcheck ? shellcheck[1]! : (error.kind ?? 'actionlint'),
       kind: 'workflow',
-      severity: security ? 'high' : error.kind === 'shellcheck' ? 'low' : 'medium',
+      severity: security ? 'high' : shellcheck ? shellcheckSeverity : error.kind === 'shellcheck' ? 'low' : 'medium',
       path,
       startLine: line,
       endLine: line,
@@ -396,6 +438,24 @@ const actionlint: CodeScanner = {
     // Exit 1 means "found problems"; anything above is a failure of the tool itself.
     if ((output.code ?? 2) > 1) requireOutput('actionlint', '', output.stderr, output.code);
     const hits = parseActionlint(output.stdout, workspace.head);
+    for (const path of targets) {
+      const text = await readOutput(absolute(workspace, path));
+      for (const line of hiddenShellcheckDirectives(text)) {
+        hits.push({
+          tool: 'lyzard',
+          rule: 'hidden-shellcheck-directive',
+          kind: 'workflow',
+          severity: 'medium',
+          path,
+          startLine: line,
+          endLine: line,
+          message:
+            'A run: script turns ShellCheck checks off through an escaped or folded YAML string, so its shell code was not fully checked; read it by hand.',
+          cwe: null,
+          url: null,
+        });
+      }
+    }
     return { hits, results: hits.length };
   },
 };

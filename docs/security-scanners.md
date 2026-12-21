@@ -65,8 +65,10 @@ review.
   loads Lyzard's configuration, which is the tool's defaults. Inline suppressions are not honored either:
   `nosemgrep`, `# nosec`, `gitleaks:allow`, `trufflehog:ignore`, `# hadolint ignore=` and zizmor's ignore comments
   through each tool's option, and `trivy:ignore`, `tfsec:ignore` and `# shellcheck disable=` (which no option turns
-  off) by rewriting them into plain comments of the same length in the copy the tools read. Opengrep rules of the
-  repository's own come from the default branch only.
+  off) by rewriting them into plain comments of the same length in the copy the tools read. A `run:` script that
+  hides such a directive in an escaped or folded YAML string is reported to the review instead. A root
+  `.gitleaksignore`, which Gitleaks reads from the folder it scans whatever it is told, is commented out in the
+  copy. Opengrep rules of the repository's own come from the default branch only.
 - Secret values are never kept: parsers read only the detector, file and line (TruffleHog's raw match is
   dropped, Gitleaks runs with `--redact`).
 - Package names from lockfiles are checked before they reach GuardDog, so none can pass for a command-line

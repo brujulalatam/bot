@@ -22,8 +22,8 @@ import { scannerFindings } from '@/security/findings';
 import { parseCodeScanningAlerts } from '@/security/github';
 import { type ToolCommand, type ToolOutput, ToolTimeoutError, ToolUnavailableError, runTool, scannerEnv } from '@/security/process';
 import { parseSarif, repositoryPath } from '@/security/sarif';
-import { type ScanFile, type ScanSource, changedLines, lineOf, runSecurityScan, touchesChange } from '@/security/scan';
-import { disarmSuppressions, opengrepRuleId, parseActionlint, parseShellcheck, parseTruffleHog, repoRuleId, trivyMessage } from '@/security/tools';
+import { type ScanFile, type ScanSource, changedLines, lineOf, rankHits, runSecurityScan, touchesChange } from '@/security/scan';
+import { disarmSuppressions, hiddenShellcheckDirectives, opengrepRuleId, scanCopy, parseActionlint, parseShellcheck, parseTruffleHog, repoRuleId, trivyMessage } from '@/security/tools';
 import type { DependencyAdvisory, ScanHit, SecurityScan } from '@/security/types';
 import { safeRelativePath } from '@/security/workspace';
 
@@ -61,6 +61,7 @@ describe('disarmSuppressions', () => {
       '      # shellcheck shell=bash disable=SC2115',
       '# shellcheck shell=bash',
       'echo "# shellcheck is a linter"',
+      'rm -rf $dir/* # shellcheck disable=SC2115',
     ].join('\n');
     const disarmed = disarmSuppressions(text);
     expect(disarmed.split('\n').map((line) => line.length)).toEqual(text.split('\n').map((line) => line.length));
@@ -70,6 +71,30 @@ describe('disarmSuppressions', () => {
     // Directives that do not disable anything, and text that is not a directive, stay.
     expect(disarmed).toContain('# shellcheck shell=bash\n');
     expect(disarmed).toContain('echo "# shellcheck is a linter"');
+    expect(disarmed).toContain('rm -rf $dir/* # lyzard-off disable=SC2115');
+  });
+
+  it('comments out a root .gitleaksignore in the scan copy, keeping its lines', () => {
+    expect(scanCopy('.gitleaksignore', 'a1b2:src/app.js:aws-access-token:9\n\n# note\n')).toBe('#a1b2:src/app.js:aws-access-token:9\n\n## note\n');
+    expect(scanCopy('docs/.gitleaksignore', 'x\n')).toBe('x\n');
+  });
+});
+
+describe('hiddenShellcheckDirectives', () => {
+  const workflow = (run: string) => `on: push\njobs:\n  a:\n    runs-on: ubuntu-latest\n    steps:\n      - run: ${run}\n`;
+
+  it('finds directives only a YAML decoder reveals', () => {
+    expect(hiddenShellcheckDirectives(disarmSuppressions(workflow('"echo a\\n# shellcheck dis\\x61ble=SC2086\\nrm -rf $x/*"')))).toEqual([6]);
+    expect(hiddenShellcheckDirectives(disarmSuppressions(workflow('"# \\x73hellcheck disable=SC2086\\nrm -rf $x/*"')))).toEqual([6]);
+    expect(hiddenShellcheckDirectives(disarmSuppressions(workflow('"# shellcheck\n          disable=SC2086\\nrm -rf $x/*"')))).toEqual([6]);
+  });
+
+  it('stays quiet when the plain-text pass already neutralized it, or there is none', () => {
+    expect(hiddenShellcheckDirectives(disarmSuppressions(workflow('|\n          # shellcheck disable=SC2086\n          rm -rf $x/*')))).toEqual([]);
+    expect(hiddenShellcheckDirectives(workflow('echo "# shellcheck shell=bash"'))).toEqual([]);
+    // An escape on the directive's own line does not hide it from the plain-text pass.
+    expect(hiddenShellcheckDirectives(disarmSuppressions(workflow('"echo a\\n# shellcheck\\tdisable=SC2086\\nrm -rf $x/*"')))).toEqual([]);
+    expect(hiddenShellcheckDirectives('not: [valid')).toEqual([]);
   });
 });
 
@@ -151,6 +176,21 @@ describe('tool output parsers', () => {
       ['high', 14],
       ['medium', 3],
     ]);
+  });
+
+  it('keeps the code and level of each ShellCheck finding actionlint reports for a run: script', () => {
+    const hits = parseActionlint(
+      JSON.stringify([
+        { message: 'shellcheck reported issue in this script: SC2086:info:1:8: Double quote to prevent globbing', filepath: '.github/workflows/ci.yml', line: 11, kind: 'shellcheck' },
+        { message: 'shellcheck reported issue in this script: SC2115:warning:1:8: Use "${var:?}"', filepath: '.github/workflows/ci.yml', line: 11, kind: 'shellcheck' },
+      ]),
+      ROOT,
+    );
+    expect(hits.map((hit) => [hit.rule, hit.severity, hit.startLine])).toEqual([
+      ['SC2086', 'info', 11],
+      ['SC2115', 'low', 11],
+    ]);
+    expect(rankHits(hits)).toHaveLength(2);
   });
 
   it('reads shellcheck json1', () => {

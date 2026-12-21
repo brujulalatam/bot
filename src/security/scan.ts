@@ -13,7 +13,7 @@ import {
   scanManifests,
 } from '@/security/dependencies';
 import { type ToolRunner, ToolTimeoutError, ToolUnavailableError } from '@/security/process';
-import { CODE_SCANNERS, type ToolContext, disarmSuppressions } from '@/security/tools';
+import { CODE_SCANNERS, type ToolContext, scanCopy } from '@/security/tools';
 import {
   type DependencyAdvisory,
   SCAN_SEVERITY_RANK,
@@ -198,7 +198,7 @@ export async function runSecurityScan(request: ScanRequest): Promise<SecuritySca
     await eachLimit([...new Set([...wanted, ...manifests.map((file) => file.path)])], 8, async (path) => {
       const text = await source.head(path).catch(() => null);
       if (text === null || text.slice(0, 8000).includes('\u0000') || Buffer.byteLength(text, 'utf8') > MAX_FILE_BYTES) return;
-      if (await writeWorkspaceFile(workspace.head, path, disarmSuppressions(text))) {
+      if (await writeWorkspaceFile(workspace.head, path, scanCopy(path, text))) {
         written.add(path);
         if (DEPENDENCY_FILES(path)) manifestText.set(path, text);
       }
