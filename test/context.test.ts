@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest';
 import { chatContextFiles, namedFiles } from '@/chat/context';
 import { CodeGraph } from '@/graph/graph';
 import { type FileSymbols, parseSource } from '@/graph/parse';
-import { usedDefinitions, usedDefinitionsSection } from '@/review/related';
+import { definitionRelevance, usedDefinitions, usedDefinitionsSection } from '@/review/related';
 
 const SOURCES: Record<string, string> = {
   'src/jobs/branches.ts': [
@@ -65,7 +65,55 @@ describe('usedDefinitions', () => {
   it('leaves out files in the pull request and stays within the budget', async () => {
     const all = new Set(Object.keys(SOURCES));
     expect(await usedDefinitions(graph, ['src/app/deps.ts'], all, read)).toEqual([]);
-    expect(await usedDefinitions(graph, ['src/app/deps.ts'], new Set(['src/app/deps.ts']), read, { maxFiles: 8, budgetChars: 10 })).toEqual([]);
+    expect(await usedDefinitions(graph, ['src/app/deps.ts'], new Set(['src/app/deps.ts']), read, '', { maxFiles: 8, budgetChars: 10 })).toEqual([]);
+  });
+
+  it('puts first what the changed lines need, before more central files', async () => {
+    // Several files compete for one slot: the logger and config are used everywhere, the throttle
+    // store only here, but the changed lines call its members.
+    const sources: Record<string, string> = {
+      'src/core/logger.ts': 'export interface Logger {\n  info(message: string): void;\n}\n',
+      'src/config/repo-config.ts': 'export interface RepoConfig {\n  language: string;\n}\n',
+      'src/jobs/branches.ts': SOURCES['src/jobs/branches.ts']!,
+      'src/app/deps.ts': [
+        "import type { Logger } from '@/core/logger';",
+        "import type { RepoConfig } from '@/config/repo-config';",
+        "import type { ThrottleStore } from '@/jobs/branches';",
+        'export interface AppDeps {',
+        '  logger: Logger;',
+        '  config: RepoConfig;',
+        '  throttles: ThrottleStore;',
+        '}',
+      ].join('\n'),
+      'src/other/a.ts': "import type { Logger } from '@/core/logger';\nimport type { RepoConfig } from '@/config/repo-config';\nexport const a: Logger | RepoConfig | null = null;\n",
+      'src/other/b.ts': "import type { Logger } from '@/core/logger';\nimport type { RepoConfig } from '@/config/repo-config';\nexport const b: Logger | RepoConfig | null = null;\n",
+    };
+    const changedText = "+    if (!(await deps.throttles.claim(key, NOTICE_INTERVAL_MS))) return;\n+      await deps.throttles.release(key).catch(() => undefined);";
+    const used = await usedDefinitions(
+      graphOf(sources),
+      ['src/app/deps.ts'],
+      new Set(['src/app/deps.ts']),
+      async (path) => sources[path] ?? null,
+      changedText,
+      { maxFiles: 1, budgetChars: 10_000 },
+    );
+    expect(used.map((entry) => entry.path)).toEqual(['src/jobs/branches.ts']);
+
+    // Without the changed lines, centrality alone would have left it out.
+    const blind = await usedDefinitions(graphOf(sources), ['src/app/deps.ts'], new Set(['src/app/deps.ts']), async (path) => sources[path] ?? null, '', {
+      maxFiles: 1,
+      budgetChars: 10_000,
+    });
+    expect(blind.map((entry) => entry.path)).not.toEqual(['src/jobs/branches.ts']);
+  });
+
+  it('scores a definition by its name in the changed lines and the members they access', () => {
+    const store = SOURCES['src/jobs/branches.ts']!.split('\n').slice(2, 6).join('\n');
+    expect(definitionRelevance('ThrottleStore', store, '+ deps.throttles.release(key)')).toBe(2);
+    expect(definitionRelevance('ThrottleStore', store, '+ const s: ThrottleStore = x; s.claim(k, 1); s.release(k)')).toBe(6);
+    expect(definitionRelevance('ThrottleStore', store, '+ logger.info(text)')).toBe(0);
+    // A member accessed in the store's own text is not a declaration.
+    expect(definitionRelevance('Other', '  return this.release(key);', '+ x.release()')).toBe(0);
   });
 
   it('shows a long definition by its first line only', async () => {

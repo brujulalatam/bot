@@ -89,19 +89,42 @@ export interface UsedDefinitions {
 
 /** A definition this long or shorter is shown whole; a longer one only by its first line. */
 const MAX_DEFINITION_LINES = 40;
+/** Candidate files read to judge relevance, most central first. */
+const MAX_CANDIDATE_FILES = 24;
 
 export const DEFAULT_USED: RelatedOptions = { maxFiles: 8, budgetChars: 10_000 };
+
+const escapeRegExp = (text: string): string => text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+
+/**
+ * How much the changed lines need a definition: its name written there, and each member it declares
+ * that they access (`.release(` → an interface or class with `release(`).
+ */
+export function accessedMembers(changedText: string): Set<string> {
+  return new Set([...changedText.matchAll(/\.([A-Za-z_$][\w$]*)/g)].map((match) => match[1]!));
+}
+
+export function definitionRelevance(name: string, text: string, changedText: string, accessed: Set<string> = accessedMembers(changedText)): number {
+  const mentioned = new RegExp(`(^|[^\\w$])${escapeRegExp(name)}(?![\\w$])`).test(changedText) ? 2 : 0;
+  let members = 0;
+  for (const member of accessed) {
+    if (text.includes(member) && new RegExp(`(^|[^\\w$.])${escapeRegExp(member)}\\s*[?(:<]`, 'm').test(text)) members += 1;
+  }
+  return mentioned + members * 2;
+}
 
 /**
  * The other direction of the blast radius: definitions outside the pull request that its changed
  * files use (an interface whose members a change calls, a helper's signature). Without them a review
- * guesses whether `store.release` or `parse(text, options)` exists.
+ * guesses whether `store.release` or `parse(text, options)` exists. `changedText` is the text of the
+ * changed lines: definitions it needs most come first.
  */
 export async function usedDefinitions(
   graph: CodeGraph,
   changed: string[],
   inPullRequest: Set<string>,
   read: (path: string) => Promise<string | null>,
+  changedText = '',
   options: RelatedOptions = DEFAULT_USED,
 ): Promise<UsedDefinitions[]> {
   const candidates = new Map<string, Set<string>>();
@@ -120,29 +143,39 @@ export async function usedDefinitions(
   }
 
   const ranks = graph.rank(changed);
-  const ordered = [...candidates].sort((a, b) => (ranks.get(b[0]) ?? 0) - (ranks.get(a[0]) ?? 0) || a[0].localeCompare(b[0]));
-  const result: UsedDefinitions[] = [];
-  let used = 0;
-  for (const [path, names] of ordered) {
-    if (result.length >= options.maxFiles) break;
+  const central = [...candidates]
+    .sort((a, b) => (ranks.get(b[0]) ?? 0) - (ranks.get(a[0]) ?? 0) || a[0].localeCompare(b[0]))
+    .slice(0, MAX_CANDIDATE_FILES);
+  const accessed = accessedMembers(changedText);
+  const scored: Array<{ path: string; score: number; order: number; names: string[]; text: string }> = [];
+  for (const [order, [path, names]] of central.entries()) {
     const content = await read(path);
     if (content === null) continue;
     const lines = content.replace(/\r\n?/g, '\n').split('\n');
     const blocks: string[] = [];
     const shown: string[] = [];
+    let score = 0;
     for (const definition of graph.files.get(path)!.definitions) {
       if (!names.has(definition.name) || definition.kind === 'method' || !definition.exported) continue;
-      const end = definition.endLine - definition.line + 1 <= MAX_DEFINITION_LINES ? definition.endLine : definition.line;
-      const block = lines.slice(definition.line - 1, end).join('\n');
-      if (block.trim() === '') continue;
-      blocks.push(numberLines(block, definition.line) + (end < definition.endLine ? ' …' : ''));
+      const whole = lines.slice(definition.line - 1, definition.endLine).join('\n');
+      if (whole.trim() === '') continue;
+      score = Math.max(score, definitionRelevance(definition.name, whole, changedText, accessed));
+      const short = definition.endLine - definition.line + 1 <= MAX_DEFINITION_LINES;
+      blocks.push(short ? numberLines(whole, definition.line) : `${numberLines(lines[definition.line - 1] ?? '', definition.line)} …`);
       shown.push(definition.name);
     }
-    if (blocks.length === 0) continue;
-    const text = blocks.join('\n\n');
-    if (used + text.length > options.budgetChars) continue;
-    used += text.length;
-    result.push({ path, names: shown, text });
+    if (blocks.length > 0) scored.push({ path, score, order, names: shown, text: blocks.join('\n\n') });
+  }
+
+  // What the changed lines need first; among equals, the most central file.
+  scored.sort((a, b) => b.score - a.score || a.order - b.order);
+  const result: UsedDefinitions[] = [];
+  let used = 0;
+  for (const entry of scored) {
+    if (result.length >= options.maxFiles) break;
+    if (used + entry.text.length > options.budgetChars) continue;
+    used += entry.text.length;
+    result.push({ path: entry.path, names: entry.names, text: entry.text });
   }
   return result;
 }
