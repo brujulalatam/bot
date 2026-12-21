@@ -72,9 +72,14 @@ export interface StellarSettings {
   writerSecret: string;
 }
 
+/** Shortest LYZARD_STATE_SECRET accepted: it signs dashboard states and derives their on-chain keys. */
+export const MIN_STATE_SECRET_LENGTH = 32;
+
 export interface ServerEnv extends z.infer<typeof ServerEnvSchema>, LlmEnv {
   privateKey: string;
   stateSecret: string;
+  /** True when the state secret is the old GITHUB_WEBHOOK_SECRET fallback (the backend knows that value too). */
+  legacyStateSecret: boolean;
   /** Null when LYZARD_LEDGER=none. */
   stellar: StellarSettings | null;
   workerId: string;
@@ -141,6 +146,11 @@ export function loadServerEnv(source: NodeJS.ProcessEnv = process.env): ServerEn
     throw new Error('Set GITHUB_PRIVATE_KEY or GITHUB_PRIVATE_KEY_PATH (run `npm run setup`)');
   }
 
+  if (env.LYZARD_STATE_SECRET !== undefined && env.LYZARD_STATE_SECRET.length < MIN_STATE_SECRET_LENGTH) {
+    throw new Error(
+      `Invalid environment: LYZARD_STATE_SECRET: at least ${MIN_STATE_SECRET_LENGTH} characters (e.g. \`openssl rand -hex 32\`)`,
+    );
+  }
   // Lyzard used to default the state secret to the webhook secret. The worker no longer needs the
   // webhook secret, but an old deployment keeps its PR states only with the same value.
   const stateSecret = env.LYZARD_STATE_SECRET ?? env.GITHUB_WEBHOOK_SECRET;
@@ -154,6 +164,7 @@ export function loadServerEnv(source: NodeJS.ProcessEnv = process.env): ServerEn
     ...env,
     privateKey,
     stateSecret,
+    legacyStateSecret: env.LYZARD_STATE_SECRET === undefined,
     stellar: stellarSettings(parsed.data),
     workerId: env.BOT_WORKER_ID ?? `${hostname()}-${process.pid}`,
     heartbeatFile: env.HEARTBEAT_FILE ?? join(tmpdir(), 'lyzard-bot.heartbeat'),

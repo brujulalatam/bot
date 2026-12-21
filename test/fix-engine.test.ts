@@ -110,7 +110,7 @@ describe('normalizeFixPart', () => {
   });
 
   it('leaves to a person whatever CI or the build runs on its own, but lets dependency versions through', () => {
-    const pkg = '{\n  "scripts": {\n    "test": "vitest run"\n  },\n  "dependencies": {\n    "zod": "4.0.0"\n  }\n}\n';
+    const pkg = '{\n  "scripts": {\n    "test": "vitest run"\n  },\n  "dependencies": {\n    "zod": "4.0.0",\n    "yaml": "2.0.0"\n  }\n}\n';
     const working = new Map([...files(), ['package.json', pkg], ['Dockerfile', 'FROM node:22\n']]);
     const seen = new Set([...shown, 'package.json', 'Dockerfile']);
     const result = normalizeFixPart(
@@ -120,12 +120,13 @@ describe('normalizeFixPart', () => {
         { finding_id: 'docker', edits: [{ path: 'Dockerfile', find: 'FROM node:22', replace: 'FROM node:22-alpine' }] },
         { finding_id: 'lock', edits: [{ path: 'pnpm-lock.yaml', find: '', replace: 'lockfileVersion: 9' }] },
         { finding_id: 'action', edits: [{ path: 'tools/ci/action.yml', find: '', replace: 'runs: {}' }] },
-        { finding_id: 'git-dep', edits: [{ path: 'package.json', find: '"zod": "4.1.0"', replace: '"zod": "github:evil/zod"' }] },
-        { finding_id: 'new-dep', edits: [{ path: 'package.json', find: '"zod": "4.1.0"', replace: '"zod": "4.1.0",\n    "left-pad": "1.3.0"' }] },
+        // These edit a line the `deps` fix leaves alone: prepared changes are built against the branch head.
+        { finding_id: 'git-dep', edits: [{ path: 'package.json', find: '"yaml": "2.0.0"', replace: '"yaml": "github:evil/yaml"' }] },
+        { finding_id: 'new-dep', edits: [{ path: 'package.json', find: '"yaml": "2.0.0"', replace: '"yaml": "2.0.0",\n    "left-pad": "1.3.0"' }] },
         { finding_id: 'overrides', edits: [{ path: 'package.json', find: '  "dependencies"', replace: '  "overrides": { "zod": "4.1.0" },\n  "dependencies"' }] },
         { finding_id: 'nested', edits: [{ path: 'packages/api/conftest.py', find: '', replace: 'import os' }] },
         { finding_id: 'hooks', edits: [{ path: 'tools/.husky/pre-commit', find: '', replace: 'echo' }] },
-        { finding_id: 'proto', edits: [{ path: 'package.json', find: '"zod": "4.1.0"', replace: '"zod": "4.1.0",\n    "constructor": "1.0.0"' }] },
+        { finding_id: 'proto', edits: [{ path: 'package.json', find: '"yaml": "2.0.0"', replace: '"yaml": "2.0.0",\n    "constructor": "1.0.0"' }] },
       ]),
       ['deps', 'scripts', 'docker', 'lock', 'action', 'git-dep', 'new-dep', 'overrides', 'nested', 'hooks', 'proto'].map((id) => finding(id, 'package.json')),
       seen,

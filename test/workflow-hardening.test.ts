@@ -1,4 +1,3 @@
-import { readFileSync } from 'node:fs';
 import { describe, expect, it } from 'vitest';
 import { parse } from 'yaml';
 import { codeBlock, hardenWorkflow, hardeningFor, isWorkflowFile, type TagResolver, unifiedDiff, verifyHardening } from '@/fixes/workflow-hardening';
@@ -11,6 +10,75 @@ const TAGS: Record<string, string> = {
 };
 const resolver: TagResolver = async (owner, repo, tag) => TAGS[`${owner}/${repo}@${tag}`.toLowerCase()] ?? null;
 const ALL = { permissions: true, pin: true, persistCredentials: true };
+
+/** This repository's CI before it was hardened, so the test does not depend on the live file. */
+const ORIGINAL_CI = `name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+jobs:
+  check:
+    name: Typecheck, lint, test and build
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check out the repository
+        uses: actions/checkout@v5
+      - name: Set up Node.js
+        uses: actions/setup-node@v5
+        with:
+          node-version-file: .nvmrc
+          cache: npm
+      - name: Install dependencies
+        run: npm ci
+      - name: Typecheck
+        run: npm run typecheck
+      - name: Lint
+        run: npm run lint
+      - name: Test
+        run: npm test
+      - name: Build
+        run: npm run build
+
+  docker:
+    name: Build the Docker image
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check out the repository
+        uses: actions/checkout@v5
+      - name: Build the image
+        run: docker build -t lyzard-bot .
+      - name: Check that every security tool starts as the worker user
+        run: >-
+          docker run --rm --entrypoint sh lyzard-bot -c 'set -e; gitleaks version; trufflehog --version;
+          opengrep --version; osv-scanner --version; zizmor --version; actionlint -version; poutine version;
+          hadolint --version; shellcheck --version; trivy --version; bandit --version; guarddog --help > /dev/null'
+      - name: Run every security tool on the smoke test files
+        run: >-
+          docker run --rm -v "$PWD/test/fixtures/security-smoke:/fx:ro" --entrypoint node lyzard-bot
+          dist/security/smoke.js /fx
+      - name: Test the Opengrep rule pack
+        run: >-
+          docker run --rm --entrypoint sh -v "$PWD/security-rules:/rules:ro" lyzard-bot
+          -c 'cp -r /rules /tmp/rules && opengrep scan --test /tmp/rules'
+
+  contract:
+    name: Test the PR-state contract
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check out the repository
+        uses: actions/checkout@v5
+      - name: Set up Rust
+        uses: dtolnay/rust-toolchain@stable
+      - name: Cache cargo
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: contracts/pr-state
+      - name: Run the contract tests
+        run: cargo test --locked --manifest-path contracts/pr-state/Cargo.toml
+`;
 
 describe('hardeningFor', () => {
   it('reads what a finding asks for, in English or Spanish', () => {
@@ -25,7 +93,7 @@ describe('hardeningFor', () => {
 
 describe('hardenWorkflow', () => {
   it('hardens this repository\'s CI and changes nothing else', async () => {
-    const before = readFileSync('.github/workflows/ci.yml', 'utf8');
+    const before = ORIGINAL_CI;
     const result = await hardenWorkflow(before, ALL, resolver);
 
     expect(result.applied).toEqual([

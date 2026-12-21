@@ -117,22 +117,31 @@ describe('worker environment', () => {
     LYZARD_LEDGER: 'none',
   };
 
+  const secret = 's'.repeat(32);
+
   it('needs the backend, the bot key and a state secret, but no webhook secret or port', () => {
-    const env = loadServerEnv({ ...base, LYZARD_STATE_SECRET: 'state' });
-    expect(env.stateSecret).toBe('state');
+    const env = loadServerEnv({ ...base, LYZARD_STATE_SECRET: secret });
+    expect(env.stateSecret).toBe(secret);
+    expect(env.legacyStateSecret).toBe(false);
     expect(env.privateKey).toContain('\n');
     expect(env.stellar).toBeNull();
     expect(env.workerId).toMatch(/-\d+$/);
-    expect(() => loadServerEnv({ ...base, LYZARD_STATE_SECRET: 'state', BACKEND_URL: '' })).toThrow(/BACKEND_URL/);
-    expect(() => loadServerEnv({ ...base, LYZARD_STATE_SECRET: 'state', BOT_API_KEY: '' })).toThrow(/BOT_API_KEY/);
+    expect(() => loadServerEnv({ ...base, LYZARD_STATE_SECRET: secret, BACKEND_URL: '' })).toThrow(/BACKEND_URL/);
+    expect(() => loadServerEnv({ ...base, LYZARD_STATE_SECRET: secret, BOT_API_KEY: '' })).toThrow(/BOT_API_KEY/);
+  });
+
+  it('rejects a state secret shorter than 32 characters', () => {
+    expect(() => loadServerEnv({ ...base, LYZARD_STATE_SECRET: 'state' })).toThrow(/LYZARD_STATE_SECRET: at least 32/);
   });
 
   it('falls back to the old webhook secret for the state secret, so existing pull requests keep their state', () => {
-    expect(loadServerEnv({ ...base, GITHUB_WEBHOOK_SECRET: 'old-webhook-secret' }).stateSecret).toBe('old-webhook-secret');
+    const legacy = loadServerEnv({ ...base, GITHUB_WEBHOOK_SECRET: 'old-webhook-secret' });
+    expect(legacy.stateSecret).toBe('old-webhook-secret');
+    expect(legacy.legacyStateSecret).toBe(true);
     expect(() => loadServerEnv(base)).toThrow(/LYZARD_STATE_SECRET/);
   });
 
   it('requires the ledger settings unless the ledger is off', () => {
-    expect(() => loadServerEnv({ ...base, LYZARD_STATE_SECRET: 'state', LYZARD_LEDGER: 'stellar' })).toThrow(/STELLAR_CONTRACT_ID/);
+    expect(() => loadServerEnv({ ...base, LYZARD_STATE_SECRET: secret, LYZARD_LEDGER: 'stellar' })).toThrow(/STELLAR_CONTRACT_ID/);
   });
 });

@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import type { LeasedJob } from '@/backend/types';
-import { noteSpend } from '@/core/job-context';
+import { noteSpend, throwIfLeaseLost } from '@/core/job-context';
 import { createLogger } from '@/core/logger';
 import { DEFAULT_WORKER_OPTIONS, type JobSource, JobWorker, type WorkerOptions } from '@/worker/worker';
 
@@ -106,6 +106,30 @@ describe('JobWorker', () => {
     await until(() => lost.calls.some((call) => call.startsWith('complete')));
     await second.stop();
     expect(lost.calls.filter((call) => call === 'heartbeat lost')).toHaveLength(1);
+  });
+
+  it('aborts a job that lost its lease before its next paid call or write', async () => {
+    const source = new FakeSource([job('lost')]);
+    source.leaseKept = false;
+    let aborted = false;
+    const worker = new JobWorker(
+      source,
+      async (_leased, signal) => {
+        await sleep(60);
+        aborted = signal.aborted;
+        throwIfLeaseLost();
+      },
+      transientOnly,
+      describe_,
+      options(),
+      logger,
+    );
+    worker.start();
+    await until(() => source.calls.some((call) => call.startsWith('fail')));
+    await worker.stop();
+    expect(aborted).toBe(true);
+    expect(source.calls).toContain('fail lost retry=false The job lost its lease; another worker may run it');
+    expect(source.calls.some((call) => call.startsWith('complete'))).toBe(false);
   });
 
   it('asks for a retry only for transient failures that spent nothing, and not on the last attempt', async () => {
