@@ -1,7 +1,7 @@
 import { readFile, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import picomatch from 'picomatch';
-import { parseAllDocuments, visit } from 'yaml';
+import { LineCounter, parseAllDocuments, visit } from 'yaml';
 import { type ToolRunner, scannerEnv } from '@/security/process';
 import { type SarifResult, levelSeverity, parseSarif, repositoryPath, sarifErrors, severityWord, tidyMessage } from '@/security/sarif';
 import type { ScanHit, ScanSeverity } from '@/security/types';
@@ -84,18 +84,42 @@ async function trustedConfig(workspace: Workspace, name: keyof typeof TRUSTED_CO
   return path;
 }
 
-/** A ShellCheck directive that turns checks off, as ShellCheck reads it (after YAML decoding). */
-const SHELLCHECK_DISABLE = /shellcheck\s[^\n]*\bdisable=/i;
+/** Lowercases ASCII letters only, so that every index still matches the original string. */
+const asciiLower = (text: string): string => text.replace(/[A-Z]+/g, (letters) => letters.toLowerCase());
+
+/** At most this many hidden directives are reported per workflow. */
+const MAX_HIDDEN_DIRECTIVES = 20;
 
 /**
  * Neutralizes the inline suppressions no tool option can turn off, keeping every line's length so
  * that line and column numbers still match the pull request: `trivy:ignore` and `tfsec:ignore`
- * comments, and ShellCheck directives that disable checks (also inside workflow `run:` scripts).
- * Deliberately broad: rewriting a harmless mention in the scan copy costs nothing. Forms only a YAML
- * decoder reveals (escapes, folded lines) are caught afterwards by `hiddenShellcheckDirectives`.
+ * comments, and ShellCheck directives that disable checks (also inside workflow `run:` scripts):
+ * every "shellcheck" before the last "disable=" of a line. Deliberately broad: rewriting a harmless
+ * mention in the scan copy costs nothing. Forms only a YAML decoder reveals (escapes, folded lines)
+ * are caught afterwards by `hiddenShellcheckDirectives`. Linear in the text's length: it reads
+ * pull request content.
  */
 export function disarmSuppressions(text: string): string {
-  return text.replace(/\b(trivy|tfsec):ignore/gi, '$1-ignore').replace(/shellcheck(?=[^\n]*?disable=)/gi, 'lyzard-off');
+  const lines = text.replace(/\b(trivy|tfsec):ignore/gi, '$1-ignore').split('\n');
+  for (let index = 0; index < lines.length; index++) {
+    const line = lines[index]!;
+    const lower = asciiLower(line);
+    const disable = lower.lastIndexOf('disable=');
+    const first = lower.indexOf('shellcheck');
+    if (disable < 0 || first < 0 || first >= disable) continue;
+    lines[index] = line.slice(0, disable).replace(/shellcheck/gi, 'lyzard-off') + line.slice(disable);
+  }
+  return lines.join('\n');
+}
+
+/** Whether decoded text holds a ShellCheck directive that turns checks off. Linear. */
+function disablesShellcheck(value: string): boolean {
+  for (const line of value.split('\n')) {
+    const lower = asciiLower(line);
+    const at = lower.search(/shellcheck\s/);
+    if (at >= 0 && lower.includes('disable=', at)) return true;
+  }
+  return false;
 }
 
 /**
@@ -115,16 +139,18 @@ export function scanCopy(path: string, text: string): string {
  */
 export function hiddenShellcheckDirectives(text: string): number[] {
   const lines = new Set<number>();
+  const lineCounter = new LineCounter();
   try {
-    for (const document of parseAllDocuments(text, { uniqueKeys: false })) {
+    for (const document of parseAllDocuments(text, { uniqueKeys: false, lineCounter })) {
       if (!('contents' in document)) continue;
       visit(document, {
         Scalar(_key, node) {
-          if (typeof node.value !== 'string' || !SHELLCHECK_DISABLE.test(node.value)) return;
-          const offset = node.range?.[0] ?? 0;
-          lines.add(text.slice(0, offset).split('\n').length);
+          if (typeof node.value !== 'string' || !disablesShellcheck(node.value)) return undefined;
+          lines.add(lineCounter.linePos(node.range?.[0] ?? 0).line);
+          return lines.size >= MAX_HIDDEN_DIRECTIVES ? visit.BREAK : undefined;
         },
       });
+      if (lines.size >= MAX_HIDDEN_DIRECTIVES) break;
     }
   } catch {
     // Not YAML a tool can read either.
