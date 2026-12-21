@@ -1,0 +1,9 @@
+# Security smoke test input. Never run: it is not in the repository's own .github folder.
+on: pull_request
+permissions: {}
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+      - run: echo "${{ github.event.pull_request.title }}"

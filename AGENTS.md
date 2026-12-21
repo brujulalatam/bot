@@ -39,6 +39,8 @@ README.md for features and setup.
   temporary workspace, changed-lines filter), process isolation (`process.ts`), SARIF parsing, GitHub sources and
   the findings the scan reports by itself (`findings.ts`). `security-rules/` holds Lyzard's Opengrep rule pack
   and its tests (`opengrep scan --test security-rules`); the Dockerfile pins every tool by version and sha256.
+  `smoke.ts` runs every tool of the image on `test/fixtures/security-smoke` in CI: a changed flag or output
+  format fails there, not in production.
 - `src/graph/` — the code graph with no native dependencies; `cache.ts` is the bot's only local data
   (`LYZARD_DATA_DIR/graph`, parsed files by blob SHA).
 - `src/routing/` — model routing: pure rules (`router.ts`), task signals (`signals.ts`), escalation runner
