@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { type FixOutput, PART_MAX_FINDINGS, buildFixPrompt, isVersionSpec, normalizeFixPart, planParts } from '@/fix/engine';
+import { type FixOutput, PART_MAX_FINDINGS, buildFixPrompt, fixablePath, isVersionSpec, normalizeFixPart, planParts } from '@/fix/engine';
 import type { ProjectFinding } from '@/project/engine';
 
 const finding = (id: string, path: string, overrides: Partial<ProjectFinding> = {}): ProjectFinding => ({
@@ -96,6 +96,17 @@ describe('normalizeFixPart', () => {
     ]);
     expect(result.changes).toEqual([]);
     expect(result.working.get('src/app.ts')).toBe(app);
+  });
+
+  it('writes package.json only where the default path rule would write another file', () => {
+    expect(fixablePath('package.json')).toBe(true);
+    expect(fixablePath('packages/api/package.json')).toBe(true);
+    expect(fixablePath('src/app.ts')).toBe(true);
+    expect(fixablePath('.github/package.json')).toBe(false);
+    expect(fixablePath('vendor/.git/package.json')).toBe(false);
+    expect(fixablePath('../package.json')).toBe(false);
+    expect(fixablePath('pnpm-lock.yaml')).toBe(false);
+    expect(fixablePath('Dockerfile')).toBe(false);
   });
 
   it('leaves to a person whatever CI or the build runs on its own, but lets dependency versions through', () => {

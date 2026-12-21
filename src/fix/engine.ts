@@ -1,5 +1,5 @@
 import { z } from 'zod';
-import { EditSchema, restoreEdit, validateEdits } from '@/ci/engine';
+import { EditSchema, editablePath, restoreEdit, validateEdits } from '@/ci/engine';
 import { defuseTags, numberLines, promptAttribute } from '@/core/text';
 import { type SearchReplaceEdit, applySearchReplace } from '@/diff/edits';
 import type { FixOutcome, FixProblem } from '@/fix/store';
@@ -194,6 +194,18 @@ const CI_FILES = [
   'uv.lock', 'pipfile.lock', 'go.sum', 'composer.lock', 'gemfile.lock', 'flake.lock', 'mix.lock', 'packages.lock.json',
 ];
 
+/**
+ * The paths a report fix may write once the checks in `normalizeFixPart` passed: the default rule
+ * (`editablePath`), plus a `package.json` in a directory that rule accepts, which only gets that far
+ * with dependency versions changed (`changesPackageBehaviour`); every other CI or build file went to a person.
+ */
+export function fixablePath(path: string): boolean {
+  if (editablePath(path)) return true;
+  const parts = path.split('/');
+  if (parts.at(-1)?.toLowerCase() !== 'package.json') return false;
+  return editablePath([...parts.slice(0, -1), 'package.data'].join('/'));
+}
+
 export function isCiPath(path: string): boolean {
   const lower = path.toLowerCase();
   const name = lower.slice(lower.lastIndexOf('/') + 1);
@@ -331,7 +343,7 @@ export function normalizeFixPart(output: FixOutput, findings: ProjectFinding[], 
       continue;
     }
     const before = new Map([...files].filter(([path]) => edits.some((edit) => edit.path === path)));
-    if (!validateEdits(edits, before)) {
+    if (!validateEdits(edits, before, fixablePath)) {
       fail('did-not-apply');
       continue;
     }
