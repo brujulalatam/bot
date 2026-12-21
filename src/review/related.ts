@@ -100,9 +100,12 @@ const escapeRegExp = (text: string): string => text.replace(/[.*+?^${}()|[\]\\]/
  * How much the changed lines need a definition: its name written there, and each member it declares
  * that they access (`.release(` → an interface or class with `release(`).
  */
-export function definitionRelevance(name: string, text: string, changedText: string): number {
+export function accessedMembers(changedText: string): Set<string> {
+  return new Set([...changedText.matchAll(/\.([A-Za-z_$][\w$]*)/g)].map((match) => match[1]!));
+}
+
+export function definitionRelevance(name: string, text: string, changedText: string, accessed: Set<string> = accessedMembers(changedText)): number {
   const mentioned = new RegExp(`(^|[^\\w$])${escapeRegExp(name)}(?![\\w$])`).test(changedText) ? 2 : 0;
-  const accessed = new Set([...changedText.matchAll(/\.([A-Za-z_$][\w$]*)/g)].map((match) => match[1]!));
   let members = 0;
   for (const member of accessed) {
     if (text.includes(member) && new RegExp(`(^|[^\\w$.])${escapeRegExp(member)}\\s*[?(:<]`, 'm').test(text)) members += 1;
@@ -143,6 +146,7 @@ export async function usedDefinitions(
   const central = [...candidates]
     .sort((a, b) => (ranks.get(b[0]) ?? 0) - (ranks.get(a[0]) ?? 0) || a[0].localeCompare(b[0]))
     .slice(0, MAX_CANDIDATE_FILES);
+  const accessed = accessedMembers(changedText);
   const scored: Array<{ path: string; score: number; order: number; names: string[]; text: string }> = [];
   for (const [order, [path, names]] of central.entries()) {
     const content = await read(path);
@@ -155,7 +159,7 @@ export async function usedDefinitions(
       if (!names.has(definition.name) || definition.kind === 'method' || !definition.exported) continue;
       const whole = lines.slice(definition.line - 1, definition.endLine).join('\n');
       if (whole.trim() === '') continue;
-      score = Math.max(score, definitionRelevance(definition.name, whole, changedText));
+      score = Math.max(score, definitionRelevance(definition.name, whole, changedText, accessed));
       const short = definition.endLine - definition.line + 1 <= MAX_DEFINITION_LINES;
       blocks.push(short ? numberLines(whole, definition.line) : `${numberLines(lines[definition.line - 1] ?? '', definition.line)} …`);
       shown.push(definition.name);
