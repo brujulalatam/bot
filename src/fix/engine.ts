@@ -114,10 +114,27 @@ export function changeDiff(before: Map<string, string>, after: Map<string, strin
 }
 
 /**
+ * Characters a diff cannot show as they are: carriage returns, other control characters but tab and
+ * newline, and invisible or bidirectional format characters. A change a person approves by reading it
+ * may not write them, or what they read would not be what is committed.
+ */
+function hasHiddenCharacters(text: string): boolean {
+  for (const char of text) {
+    const code = char.codePointAt(0)!;
+    if ((code < 0x20 && code !== 0x09 && code !== 0x0a) || (code >= 0x7f && code <= 0x9f)) return true;
+    if (code === 0xad || code === 0x61c || code === 0x180e || code === 0xfeff) return true;
+    if ((code >= 0x200b && code <= 0x200f) || (code >= 0x2028 && code <= 0x202e) || (code >= 0x2060 && code <= 0x206f)) return true;
+  }
+  return false;
+}
+
+/**
  * The edits applied to `before` (the files they touch, at the branch head), checked like any fix: paths
- * inside the repository, nothing shaped like a credential, every edit applying in order. Null if not.
+ * inside the repository, nothing shaped like a credential, every edit applying in order, and nothing
+ * the diff a person reads would hide (`hasHiddenCharacters`). Null if not.
  */
 export function applyEdits(edits: SearchReplaceEdit[], before: Map<string, string>): Map<string, string> | null {
+  if (edits.some((edit) => hasHiddenCharacters(edit.replace) || hasHiddenCharacters(edit.path))) return null;
   if (!validateEdits(edits, before, safeRepoPath)) return null;
   const after = new Map(before);
   for (const edit of edits) {
