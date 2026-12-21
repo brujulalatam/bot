@@ -162,39 +162,131 @@ describe('options of a finding that needs a person', () => {
       },
     ],
   };
+  const PUSHING_CHAT = {
+    reply: 'Unknown ids now return null.',
+    edits: [{ path: 'src/user.ts', find: '  return user.name;', replace: '  return user?.name ?? null;' }],
+    commit_message: 'Return null for unknown ids',
+  };
   let env: ReturnType<typeof setup>;
   let context: PrJobContext;
   let llm: ReturnType<typeof fakeLlm>;
   let replies: Array<{ id: number; body: string }>;
+  let inlineEdits: Array<{ id: number; body: string }>;
+  let chatOutput: unknown;
 
   beforeEach(async () => {
     env = setup();
     replies = [];
+    inlineEdits = [];
+    chatOutput = PUSHING_CHAT;
     env.gh
       .on('GET /repos/acme/app/pulls/1/comments', () => [])
       .on('POST /repos/acme/app/pulls/1/comments/:id/replies', (request) => {
         replies.push({ id: Number(request.path.split('/').at(-2)), body: (request.body as { body: string }).body });
         return { id: 1 };
+      })
+      .on('PATCH /repos/acme/app/pulls/comments/:id', (request) => {
+        inlineEdits.push({ id: Number(request.path.split('/').pop()), body: (request.body as { body: string }).body });
+        return { id: 1 };
       });
-    llm = fakeLlm({
-      review: HUMAN_REVIEW,
-      chat: {
-        reply: 'Unknown ids now return null.',
-        edits: [{ path: 'src/user.ts', find: '  return user.name;', replace: '  return user?.name ?? null;' }],
-        commit_message: 'Return null for unknown ids',
-      },
-    });
+    llm = fakeLlm({ review: HUMAN_REVIEW, chat: () => chatOutput });
     context = { octokit: env.gh.octokit(), pr: { owner: 'acme', repo: 'app', number: 1 }, deps: testDeps(llm) };
     await reviewPullRequest(context, 'auto');
   });
 
   const findingOf = () => extractState(env.comments[0]!.body, 'test-secret')!.review!.findings[0]!;
 
-  it('lists the options in the review thread and on the dashboard', () => {
+  it('lists the options as checkboxes in the review thread and on the dashboard', () => {
     const inline = (env.gh.sent('POST', '/pulls/1/reviews')[0]!.body as { comments: Array<{ body: string }> }).comments[0]!.body;
-    expect(inline).toContain('2. **Return null for unknown ids**: Keep it public but stop the crash.');
+    expect(inline).toContain(
+      `- [ ] **Option 2 · Return null for unknown ids**: Keep it public but stop the crash. <!-- lyzard:action:option:${findingOf().id}:2 -->`,
+    );
     expect(inline).toContain('`@lyzard apply option 1`');
+    expect(env.comments[0]!.body).toContain(`<!-- lyzard:action:option:${findingOf().id}:3 -->`);
     expect(env.comments[0]!.body).toContain(`\`@lyzard apply option 1 ${findingOf().id}\``);
+  });
+
+  const ticked = (option: number, extra: Partial<Parameters<typeof handleMention>[1]> = {}) =>
+    handleMention(context, {
+      kind: 'review',
+      commentId: 900,
+      inReplyTo: null,
+      author: 'dev',
+      request: `apply option ${option} ${findingOf().id}`,
+      path: 'src/user.ts',
+      line: 3,
+      source: 'checkbox',
+      ...extra,
+    });
+
+  it('applies an option ticked in the finding thread, and shows it checked and pushed', async () => {
+    const reactions = env.gh.sent('POST', '/reactions').length;
+    await ticked(2);
+
+    expect(llm.calls.at(-1)!.prompt).toContain('Chosen option 2: Return null for unknown ids.');
+    expect(env.trees).toHaveLength(1);
+    expect(replies.at(-1)!.id).toBe(900);
+    expect(replies.at(-1)!.body).toMatch(/^☑️ dev picked option 2: \*\*Return null for unknown ids\*\*/);
+    expect(replies.at(-1)!.body).toContain('Pushed [ddddddd]');
+    // No reaction on Lyzard's own comment: the comment itself shows the option being applied.
+    expect(env.gh.sent('POST', '/reactions')).toHaveLength(reactions);
+
+    expect(inlineEdits.map((edit) => edit.id)).toEqual([900, 900]);
+    expect(inlineEdits[0]!.body).toContain('⏳ Applying option 2…');
+    expect(inlineEdits[1]!.body).toContain('- [x] **Option 2 · Return null for unknown ids**');
+    expect(inlineEdits[1]!.body).toContain('✅ Option 2 applied in ddddddd');
+    expect(inlineEdits[1]!.body).not.toContain('lyzard:action:option:');
+
+    const finding = findingOf();
+    expect(finding.chosenOption).toMatchObject({ option: 2, by: 'dev', state: 'applied' });
+    expect(finding.status).toBe('applied');
+    expect(env.comments[0]!.body).toContain('✅ Option 2 applied in ddddddd');
+  });
+
+  it('applies only one option per finding', async () => {
+    await ticked(2);
+    const calls = llm.calls.length;
+
+    // Ticked later in the conversation: refused, and the comments go back to what the state says.
+    await handleMention(context, { kind: 'issue', commentId: 100, author: 'dev', request: `apply option 1 ${findingOf().id}`, source: 'checkbox' });
+    expect(llm.calls).toHaveLength(calls);
+    expect(env.trees).toHaveLength(1);
+    expect(env.comments.at(-1)!.body).toContain('Option 2 of this finding was already picked');
+    expect(env.comments.at(-1)!.body).not.toMatch(/^>/);
+    expect(inlineEdits.at(-1)!.body).toContain('- [x] **Option 2');
+
+    // The command is held to the same rule.
+    await handleMention(context, { kind: 'review', commentId: 902, inReplyTo: 900, author: 'dev', request: 'apply option 3', path: 'src/user.ts', line: 3 });
+    expect(llm.calls).toHaveLength(calls);
+    expect(replies.at(-1)!.body).toContain('Option 2 of this finding was already picked');
+  });
+
+  it('applies the first of several options ticked at once, and says so', async () => {
+    await ticked(1, { ignoredOptions: [3] });
+    expect(llm.calls.at(-1)!.prompt).toContain('Chosen option 1: Owners only.');
+    expect(replies.at(-1)!.body).toContain('Only one option per finding is applied: applying option 1, not 3.');
+  });
+
+  it('offers the options again when the picked one pushed nothing', async () => {
+    chatOutput = { reply: 'This needs a decision on the API first.', edits: [], commit_message: null };
+    await ticked(1);
+    expect(env.trees).toHaveLength(0);
+    expect(findingOf().chosenOption).toMatchObject({ option: 1, state: 'failed', sha: null });
+    expect(findingOf().status).toBe('open');
+    expect(inlineEdits.at(-1)!.body).toContain('⚠️ Option 1 was not pushed');
+    expect(inlineEdits.at(-1)!.body).toContain(`<!-- lyzard:action:option:${findingOf().id}:2 -->`);
+
+    chatOutput = PUSHING_CHAT;
+    await ticked(2);
+    expect(env.trees).toHaveLength(1);
+    expect(findingOf().chosenOption).toMatchObject({ option: 2, state: 'applied' });
+  });
+
+  it('lets them pick again when applying failed with an error', async () => {
+    chatOutput = new Error('model unavailable');
+    await ticked(1);
+    expect(findingOf().chosenOption).toMatchObject({ option: 1, state: 'failed' });
+    expect(replies.at(-1)!.body).toContain('Something went wrong');
   });
 
   it('applies the option picked in the finding thread as a commit', async () => {

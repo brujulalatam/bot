@@ -15,7 +15,8 @@ import { type PullRequestInfo, fetchPullRequest } from '@/github/types';
 import { type Messages, messagesFor } from '@/i18n/messages';
 import { describeLlmError } from '@/llm/client';
 import { prepareDiffContext } from '@/review/context';
-import { FINDING_MARKER } from '@/review/inline';
+import { blockingChoice } from '@/review/human-note';
+import { FINDING_MARKER, renderInlineComment } from '@/review/inline';
 import { analyzeCiFailures } from '@/jobs/ci';
 import { collectSourceFiles, reviewPullRequest } from '@/jobs/review';
 import { createSensitivityCheck, diffStats, looksLikeChangeRequest } from '@/routing/signals';
@@ -32,6 +33,13 @@ export interface Mention {
   line?: number | null;
   diffHunk?: string;
   inReplyTo?: number | null;
+  /**
+   * A person ticked an option's checkbox in one of Lyzard's comments (`commentId`) instead of writing the
+   * command; `request` is the command it stands for.
+   */
+  source?: 'checkbox';
+  /** With a ticked option: other options of the same finding ticked in the same edit, which are not applied. */
+  ignoredOptions?: number[];
 }
 
 const CHAT_DIFF_BUDGET = 250_000;
@@ -58,6 +66,11 @@ async function reply(context: PrJobContext, mention: Mention, body: string): Pro
     });
     return;
   }
+  // A ticked checkbox has no comment to quote: the reply opens with the option picked.
+  if (mention.source === 'checkbox') {
+    await octokit.rest.issues.createComment({ owner: pr.owner, repo: pr.repo, issue_number: pr.number, body });
+    return;
+  }
   // The quote is someone else's text: it must not carry Lyzard's markers or ping anyone.
   const quote = sanitizeModelText(truncate(mention.request.split('\n')[0] ?? '', 140, '…'));
   await octokit.rest.issues.createComment({
@@ -69,6 +82,8 @@ async function reply(context: PrJobContext, mention: Mention, body: string): Pro
 }
 
 async function react(context: PrJobContext, mention: Mention): Promise<void> {
+  // The ticked box is in Lyzard's own comment, which shows the option being applied instead.
+  if (mention.source === 'checkbox') return;
   const { octokit, pr } = context;
   const params = { owner: pr.owner, repo: pr.repo, comment_id: mention.commentId, content: 'eyes' as const };
   try {
@@ -95,10 +110,11 @@ async function loadThread(context: PrJobContext, mention: Mention): Promise<Chat
   return { path: mention.path, line: mention.line ?? null, diffHunk: mention.diffHunk ?? '', comments: thread };
 }
 
-/** A request Lyzard builds for the person (an option they picked): its text and the file it is about. */
+/** A request Lyzard builds for the person (an option they picked): its text, the file it is about, and lines that open the reply. */
 interface BuiltRequest {
   text: string;
   path: string;
+  preface?: string[];
 }
 
 async function answer(
@@ -108,7 +124,7 @@ async function answer(
   writer: boolean,
   m: Messages,
   built?: BuiltRequest,
-): Promise<void> {
+): Promise<string | null> {
   const { octokit, pr, deps } = context;
   const { config } = await loadRepoContext(octokit, pr, info.defaultBranch);
   const files = await collectSourceFiles(octokit, info, config);
@@ -157,7 +173,8 @@ async function answer(
     },
   );
 
-  const parts = [sanitizeModelText(result.reply)];
+  const parts = [...(built?.preface ?? []), sanitizeModelText(result.reply)];
+  let pushed: string | null = null;
   if (!result.editsValid) parts.push(m.replies.commitFailed('the proposed change does not match the current code'));
   if (result.edits.length > 0 && canCommit) {
     try {
@@ -168,6 +185,7 @@ async function answer(
         editsToChanges(result.edits),
         `${redactSecrets(result.commitMessage ?? 'Apply change requested in review').slice(0, 72)}\n\nRequested by ${mention.author}, applied by Lyzard.`,
       );
+      pushed = commit.sha;
       parts.push(m.replies.committed(commit.sha.slice(0, 7), commit.url));
     } catch (error) {
       parts.push(m.replies.commitFailed(error instanceof CommitError ? error.message : 'unexpected error'));
@@ -177,6 +195,7 @@ async function answer(
     parts.push(info.sameRepo ? m.replies.cannotCommitPermission : m.replies.cannotCommitFork, editsAsMarkdown(result.edits));
   }
   await reply(context, mention, parts.join('\n\n'));
+  return pushed;
 }
 
 /**
@@ -225,6 +244,27 @@ export function optionRequest(finding: StoredFinding, number: number, option: Hu
   ].join('\n');
 }
 
+/** Puts a finding's review comment in step with its state (a picked option shows checked). Cosmetic: never fails the job. */
+async function refreshInlineComment(context: PrJobContext, commentId: number | null, finding: StoredFinding, m: Messages): Promise<void> {
+  if (commentId === null) return;
+  const { octokit, pr, deps } = context;
+  try {
+    await octokit.rest.pulls.updateReviewComment({
+      owner: pr.owner,
+      repo: pr.repo,
+      comment_id: commentId,
+      body: renderInlineComment(finding, m, deps.mention),
+    });
+  } catch (error) {
+    deps.logger.warn({ err: error, finding: finding.id }, 'could not update the review comment of the finding');
+  }
+}
+
+/**
+ * Applies the option a person picked, by command or by ticking its checkbox. Only one option of a finding is
+ * applied: while one runs or once one was pushed, picking another only gets an explanation. The pick is kept in
+ * the state, so the dashboard and the finding's review comment show it checked, then pushed or not.
+ */
 async function applyOption(
   context: PrJobContext,
   mention: Mention,
@@ -233,20 +273,59 @@ async function applyOption(
   m: Messages,
   command: { option: number; ref?: string },
 ): Promise<void> {
-  const dashboard = await loadDashboard(dashboardContext(context));
-  const findings = dashboard.state.review?.findings ?? [];
+  const dashboard = dashboardContext(context);
+  const handle = await loadDashboard(dashboard);
+  const findings = handle.state.review?.findings ?? [];
   const threadRootId = mention.kind === 'review' ? (mention.inReplyTo ?? mention.commentId) : null;
-  let finding = findOptionFinding(findings, { ...(command.ref ? { ref: command.ref } : {}), threadRootId });
-  if (!finding && !command.ref && threadRootId !== null) {
+  let found = findOptionFinding(findings, { ...(command.ref ? { ref: command.ref } : {}), threadRootId });
+  if (!found && !command.ref && threadRootId !== null) {
     const id = await threadFindingId(context, threadRootId);
-    if (id) finding = findings.find((candidate) => candidate.id === id && (candidate.humanOptions ?? []).length > 0) ?? null;
+    if (id) found = findings.find((candidate) => candidate.id === id && (candidate.humanOptions ?? []).length > 0) ?? null;
   }
-  const option = finding?.humanOptions?.[command.option - 1];
-  if (!finding || !option) {
+  const option = found?.humanOptions?.[command.option - 1];
+  if (!found || !option) {
     await reply(context, mention, m.replies.optionNotFound(m.optionCommand(context.deps.mention, command.option)));
     return;
   }
-  await answer(context, mention, info, writer, m, { text: optionRequest(finding, command.option, option), path: finding.path });
+  const finding = found;
+
+  const { config } = await loadRepoContext(context.octokit, context.pr, info.defaultBranch);
+  const render = renderOptions(context, config, info.headSha);
+  // The review comment whose box was ticked, when the state lost track of the finding's thread.
+  const inlineId = finding.inlineCommentId ?? (mention.source === 'checkbox' && mention.kind === 'review' ? mention.commentId : null);
+  const show = async (): Promise<void> => {
+    await saveDashboard(dashboard, handle, render);
+    await refreshInlineComment(context, inlineId, finding, m);
+  };
+
+  const blocking = blockingChoice(finding);
+  if (blocking) {
+    await reply(context, mention, m.replies.optionAlreadyChosen(blocking.option));
+    // GitHub already shows the new box ticked: put the comments back as the state has them.
+    if (mention.source === 'checkbox') await show();
+    return;
+  }
+
+  const chosen = { option: command.option, by: mention.author, state: 'running' as const, sha: null, at: new Date().toISOString() };
+  finding.chosenOption = chosen;
+  await show();
+  const preface: string[] = [];
+  if (mention.source === 'checkbox') {
+    preface.push(m.replies.optionPicked(mention.author, command.option, sanitizeModelText(option.title).replace(/\s+/g, ' ').trim()));
+  }
+  if (mention.ignoredOptions && mention.ignoredOptions.length > 0) preface.push(m.replies.optionIgnored(command.option, mention.ignoredOptions));
+  let pushed: string | null = null;
+  try {
+    pushed = await answer(context, mention, info, writer, m, { text: optionRequest(finding, command.option, option), path: finding.path, preface });
+  } finally {
+    // A pick that pushed nothing (no change, an error) lets them pick again.
+    finding.chosenOption = { ...chosen, state: pushed ? 'applied' : 'failed', sha: pushed };
+    if (pushed) {
+      finding.status = 'applied';
+      finding.appliedSha = pushed;
+    }
+    await show();
+  }
 }
 
 async function setPaused(context: PrJobContext, info: PullRequestInfo, paused: boolean): Promise<void> {

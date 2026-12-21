@@ -135,6 +135,58 @@ describe('dispatchJob', () => {
     expect(queued()).toEqual(['pr.actions acme/app#7', 'pr.review-request acme/app#7 manual-review', 'pr.merge acme/app#7 merge']);
   });
 
+  it('turns a ticked option on the dashboard into the apply-option command, one option per finding', async () => {
+    const options = [1, 2, 3].map((n) => `- [ ] **Option ${n}** <!-- lyzard:action:option:a1b2c3d4:${n} -->`).join('\n');
+    const before = `<!-- lyzard:dashboard -->\n${options}\n- [ ] Apply this fix <!-- lyzard:action:fix:f1 -->`;
+    const after = before.replace('[ ] **Option 3**', '[x] **Option 3**').replace('[ ] **Option 1**', '[x] **Option 1**');
+    await dispatchJob(
+      event('issue_comment', {
+        action: 'edited',
+        sender: dev,
+        issue: { number: 7, pull_request: {} },
+        comment: { id: 5, body: after, user: { login: 'lyzard[bot]' } },
+        changes: { body: { from: before } },
+      }),
+      github,
+      deps,
+    );
+    expect(queued()).toEqual(['pr.mention acme/app#7']);
+    expect(deps.jobs.jobs[0]!.payload).toMatchObject({
+      mention: { kind: 'issue', commentId: 5, author: 'dev', request: 'apply option 1 a1b2c3d4', source: 'checkbox', ignoredOptions: [3] },
+    });
+  });
+
+  it('turns a ticked option in a finding review comment into the command in its thread, for collaborators only', async () => {
+    const body = (marks: string) =>
+      [
+        '**🔴 Critical · Who may read names**',
+        `- [${marks[0]}] **Option 1** <!-- lyzard:action:option:a1b2c3d4:1 -->`,
+        `- [${marks[1]}] **Option 2** <!-- lyzard:action:option:a1b2c3d4:2 -->`,
+        // A marker of another finding in the same comment does not count.
+        `- [${marks[2]}] **Other** <!-- lyzard:action:option:ffffffff:1 -->`,
+        '<!-- lyzard:finding:a1b2c3d4 -->',
+      ].join('\n');
+    const edited = (sender: object, user = 'lyzard[bot]') =>
+      event('pull_request_review_comment', {
+        action: 'edited',
+        sender,
+        pull_request: { number: 7 },
+        comment: { id: 900, body: body(' xx'), user: { login: user }, path: 'src/user.ts', line: 3, diff_hunk: '@@', in_reply_to_id: undefined },
+        changes: { body: { from: body('   ') } },
+      });
+    await dispatchJob(edited({ login: 'reader', type: 'User' }), github, deps);
+    await dispatchJob(edited(dev, 'someone'), github, deps);
+    await dispatchJob(edited({ login: 'other[bot]', type: 'Bot' }), github, deps);
+    expect(queued()).toEqual([]);
+
+    await dispatchJob(edited(dev), github, deps);
+    expect(queued()).toEqual(['pr.mention acme/app#7']);
+    expect(deps.jobs.jobs[0]!.payload).toMatchObject({
+      mention: { kind: 'review', commentId: 900, inReplyTo: null, path: 'src/user.ts', line: 3, request: 'apply option 2 a1b2c3d4', source: 'checkbox' },
+    });
+    expect((deps.jobs.jobs[0]!.payload as { mention: object }).mention).not.toHaveProperty('ignoredOptions');
+  });
+
   it('after a merge, cleans up the branch and reconsiders the open pull requests for auto-merge', async () => {
     await dispatchJob(
       event('pull_request', {

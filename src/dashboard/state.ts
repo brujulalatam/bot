@@ -18,6 +18,18 @@ export interface HumanOption {
   detail: string;
 }
 
+/**
+ * The option a person picked for a finding that needs one. Only one option of a finding is applied: while one
+ * runs or after it was pushed, the others are no longer offered; one that pushed nothing lets them pick again.
+ */
+export interface ChosenOption {
+  option: number;
+  by: string;
+  state: 'running' | 'applied' | 'failed';
+  sha: string | null;
+  at: string;
+}
+
 export interface StoredFinding {
   id: string;
   path: string;
@@ -32,6 +44,8 @@ export interface StoredFinding {
   humanOnly?: string;
   /** With `humanOnly`: up to three ways to resolve it, one of which a person can ask Lyzard to apply. */
   humanOptions?: HumanOption[];
+  /** The one of `humanOptions` a person picked, and how applying it went. */
+  chosenOption?: ChosenOption;
   /** Whether the range is inside the diff (GitHub only accepts inline comments there). */
   inDiff: boolean;
   inlineCommentId: number | null;
