@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { type FixOutput, PART_MAX_FINDINGS, buildFixPrompt, normalizeFixPart, planParts } from '@/fix/engine';
+import { type FixOutput, PART_MAX_FINDINGS, buildFixPrompt, isVersionSpec, normalizeFixPart, planParts } from '@/fix/engine';
 import type { ProjectFinding } from '@/project/engine';
 
 const finding = (id: string, path: string, overrides: Partial<ProjectFinding> = {}): ProjectFinding => ({
@@ -114,8 +114,9 @@ describe('normalizeFixPart', () => {
         { finding_id: 'overrides', edits: [{ path: 'package.json', find: '  "dependencies"', replace: '  "overrides": { "zod": "4.1.0" },\n  "dependencies"' }] },
         { finding_id: 'nested', edits: [{ path: 'packages/api/conftest.py', find: '', replace: 'import os' }] },
         { finding_id: 'hooks', edits: [{ path: 'tools/.husky/pre-commit', find: '', replace: 'echo' }] },
+        { finding_id: 'proto', edits: [{ path: 'package.json', find: '"zod": "4.1.0"', replace: '"zod": "4.1.0",\n    "constructor": "1.0.0"' }] },
       ]),
-      ['deps', 'scripts', 'docker', 'lock', 'action', 'git-dep', 'new-dep', 'overrides', 'nested', 'hooks'].map((id) => finding(id, 'package.json')),
+      ['deps', 'scripts', 'docker', 'lock', 'action', 'git-dep', 'new-dep', 'overrides', 'nested', 'hooks', 'proto'].map((id) => finding(id, 'package.json')),
       seen,
       new Set([...existing, 'package.json', 'Dockerfile']),
       working,
@@ -131,6 +132,7 @@ describe('normalizeFixPart', () => {
       ['overrides', 'human', 'ci-files'],
       ['nested', 'human', 'ci-files'],
       ['hooks', 'human', 'ci-files'],
+      ['proto', 'human', 'ci-files'],
     ]);
     expect(result.working.get('package.json')).toContain('"zod": "4.1.0"');
   });
@@ -150,6 +152,15 @@ describe('normalizeFixPart', () => {
       { findingId: 'p', status: 'human', note: 'Pick the retention policy.' },
       { findingId: 'n', status: 'not-a-problem', note: 'Already validated on line 3.' },
     ]);
+  });
+});
+
+describe('isVersionSpec', () => {
+  it('takes registry versions, ranges and dist tags, and nothing npm reads as a file, git, URL or alias', () => {
+    for (const spec of ['4.1.0', '^1.2.3', '~1.2', '>=2 <3', '1.x', '*', '1.0.0 - 2.0.0', '^1.0.0 || ^2.0.0', '1.0.0-rc.1', 'latest', 'next'])
+      expect(isVersionSpec(spec), spec).toBe(true);
+    for (const spec of ['.', '..', 'evil.tgz', '1.0.0-a.tgz', 'x.tar', 'file:../x', 'github:a/b', 'a/b', 'npm:zod@4', 'workspace:*', 'link:x', 'https://x', 'git+ssh://x', '~/x', '', '1.0.0 -', '^1 garbage!'])
+      expect(isVersionSpec(spec), spec).toBe(false);
   });
 });
 

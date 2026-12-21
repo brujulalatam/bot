@@ -204,8 +204,24 @@ export function isCiPath(path: string): boolean {
 
 const DEPENDENCY_MAPS = ['dependencies', 'devDependencies', 'peerDependencies', 'optionalDependencies'];
 
-/** A registry version or range (`^1.2.3`, `>=2 <3`, `1.x`, `latest`): no git, file, link, URL, alias or workspace specs. */
-const isVersionSpec = (value: unknown): boolean => typeof value === 'string' && /^[0-9A-Za-z.^~<>=|*\s+-]{1,64}$/.test(value);
+const VERSION = String.raw`v?(?:\d+|[xX*])(?:\.(?:\d+|[xX*])){0,2}(?:-[0-9A-Za-z.-]+)?(?:\+[0-9A-Za-z.-]+)?`;
+const COMPARATOR = new RegExp(`^(?:\\^|~|>=|<=|>|<|=)?${VERSION}$`);
+const DIST_TAG = /^[a-z][a-z0-9-]{0,39}$/i;
+
+/**
+ * A registry version, range or dist tag (`^1.2.3`, `>=2 <3`, `1.x`, `1.0.0 - 2.0.0`, `latest`), by a
+ * strict grammar: nothing npm would read as a git, file, link, tarball, URL, alias or workspace spec.
+ */
+export function isVersionSpec(value: unknown): boolean {
+  if (typeof value !== 'string' || value.length === 0 || value.length > 64) return false;
+  if (/\.(tgz|tar|tar\.gz)$/i.test(value)) return false;
+  if (DIST_TAG.test(value)) return true;
+  return value.split('||').every((set) => {
+    const tokens = set.trim().split(/\s+/);
+    if (tokens.length === 3 && tokens[1] === '-') return COMPARATOR.test(tokens[0]!) && COMPARATOR.test(tokens[2]!);
+    return tokens.length > 0 && tokens.every((token) => COMPARATOR.test(token));
+  });
+}
 
 /**
  * Whether the edits change package.json in any way other than registry versions of dependencies it
@@ -236,7 +252,7 @@ function changesPackageBehaviour(edits: SearchReplaceEdit[], files: Map<string, 
       if (typeof was !== 'object' || typeof now !== 'object' || Array.isArray(was) || Array.isArray(now)) return true;
       for (const [name, spec] of Object.entries(now)) {
         if (was[name] === spec) continue;
-        if (!(name in was) || !isVersionSpec(spec)) return true;
+        if (!Object.hasOwn(was, name) || !isVersionSpec(spec)) return true;
       }
     }
   }
