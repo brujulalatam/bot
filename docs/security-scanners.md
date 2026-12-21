@@ -59,12 +59,14 @@ review.
   Claude key, Stellar secret and backend key are never passed on. Each run has a time limit
   (`LYZARD_SECURITY_TIMEOUT_SECONDS`, default 240) and an output cap. A tool runs in its own process group,
   and the whole group is killed when it hits a limit or exits, so helpers it starts cannot outlive it.
-- A pull request cannot switch off the scan of its own changes. The tools' config and ignore files
-  (`.gitleaks.toml`, `.gitleaksignore`, `zizmor.yml`, `.shellcheckrc`, `.hadolint.yaml`, `.trivyignore`,
-  `.semgrepignore`, `.bandit`, `poutine.yml`, `actionlint.yaml`) are never copied, so the tools use their
-  defaults, and inline suppressions (`nosemgrep`, `# nosec`, `gitleaks:allow`, `trufflehog:ignore`,
-  `# hadolint ignore=`, zizmor's `# zizmor: ignore`) are not honored. Opengrep rules of the repository's own
-  come from the default branch only.
+- A pull request cannot switch off the scan of its own changes. Config and ignore files it adds
+  (`.gitleaks.toml`, `.gitleaksignore`, `zizmor.yml`, `.github/actionlint.yaml`, `poutine.yml`, `.hadolint.yaml`,
+  `.shellcheckrc`, `trivy.yaml`, `.trivyignore`…) are scanned like any other file, but never used: every tool
+  loads Lyzard's configuration, which is the tool's defaults. Inline suppressions are not honored either:
+  `nosemgrep`, `# nosec`, `gitleaks:allow`, `trufflehog:ignore`, `# hadolint ignore=` and zizmor's ignore comments
+  through each tool's option, and `trivy:ignore`, `tfsec:ignore` and `# shellcheck disable=` (which no option turns
+  off) by rewriting them into plain comments of the same length in the copy the tools read. Opengrep rules of the
+  repository's own come from the default branch only.
 - Secret values are never kept: parsers read only the detector, file and line (TruffleHog's raw match is
   dropped, Gitleaks runs with `--redact`).
 - Package names from lockfiles are checked before they reach GuardDog, so none can pass for a command-line

@@ -1,4 +1,4 @@
-import { readFile } from 'node:fs/promises';
+import { readFile, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import picomatch from 'picomatch';
 import { type ToolRunner, scannerEnv } from '@/security/process';
@@ -64,28 +64,35 @@ const NOT_FOR_SECRETS = matcher([
 ]);
 
 /**
- * Configuration and ignore files of the tools. A pull request must not be able to switch off the scan
- * of its own changes, so these are never written to the workspace (the tools then use their
- * defaults), and the tools are told not to honor inline suppression comments where they can be.
+ * A pull request must not be able to switch off the scan of its own changes. Its files are scanned
+ * like any other, but each tool loads Lyzard's configuration (the tool's defaults) instead of one the
+ * pull request adds, such as `.gitleaks.toml` or `.github/actionlint.yaml`, and is told not to honor
+ * inline suppression comments. Trivy and ShellCheck have no such option: `disarmSuppressions` turns
+ * their comments into plain ones in the copy the tools read.
  */
-export const SCANNER_CONFIG_FILES = picomatch(
-  [
-    '.gitleaks.toml',
-    '.gitleaksignore',
-    '.semgrepignore',
-    'zizmor.y?(a)ml',
-    '.trivyignore',
-    '.trivyignore.yaml',
-    'trivy.y?(a)ml',
-    '.hadolint.y?(a)ml',
-    '.shellcheckrc',
-    '.bandit',
-    '.poutine.y?(a)ml',
-    'poutine.y?(a)ml',
-    'actionlint.y?(a)ml',
-  ],
-  { dot: true, basename: true },
-);
+const TRUSTED_CONFIGS = {
+  'gitleaks.toml': '[extend]\nuseDefault = true\n',
+  'actionlint.yaml': '{}\n',
+  'poutine.yml': '{}\n',
+  'hadolint.yaml': '{}\n',
+} as const;
+
+async function trustedConfig(workspace: Workspace, name: keyof typeof TRUSTED_CONFIGS): Promise<string> {
+  const path = join(workspace.home, name);
+  await writeFile(path, TRUSTED_CONFIGS[name], { mode: 0o600 });
+  return path;
+}
+
+/**
+ * Neutralizes the inline suppressions no tool option can turn off, keeping every line's length so
+ * that line and column numbers still match the pull request: `trivy:ignore` and `tfsec:ignore`
+ * comments, and ShellCheck directives that disable checks (also inside workflow `run:` scripts).
+ */
+export function disarmSuppressions(text: string): string {
+  return text
+    .replace(/\b(trivy|tfsec):ignore/gi, '$1-ignore')
+    .replace(/^([ \t]*#[ \t]*)shellcheck(?=[ \t][^\n]*\bdisable=)/gim, '$1lyzard-off');
+}
 
 const absolute = (workspace: Workspace, path: string): string => join(workspace.head, ...path.split('/'));
 const outFile = (workspace: Workspace, name: string): string => join(workspace.home, name);
@@ -129,7 +136,7 @@ const gitleaks: CodeScanner = {
         'dir', workspace.head, '--report-format', 'sarif', '--report-path', report, '--no-banner', '--redact=100', '--exit-code', '0',
         '--log-level', 'error', '--max-target-megabytes', '5',
         // A pull request must not be able to hide its own secret with a `gitleaks:allow` comment.
-        '--ignore-gitleaks-allow', '--gitleaks-ignore-path', workspace.home,
+        '--ignore-gitleaks-allow', '--gitleaks-ignore-path', workspace.home, '--config', await trustedConfig(workspace, 'gitleaks.toml'),
       ],
       cwd: workspace.home,
       timeoutMs: context.timeoutMs,
@@ -381,7 +388,7 @@ const actionlint: CodeScanner = {
     const { workspace } = context;
     const output = await context.run({
       binary: 'actionlint',
-      args: ['-format', '{{json .}}', '-no-color', ...targets],
+      args: ['-format', '{{json .}}', '-no-color', '-config-file', await trustedConfig(workspace, 'actionlint.yaml'), ...targets],
       cwd: workspace.head,
       timeoutMs: context.timeoutMs,
       env: scannerEnv(workspace.home),
@@ -401,7 +408,7 @@ const poutine: CodeScanner = {
     const { workspace } = context;
     const output = await context.run({
       binary: 'poutine',
-      args: ['analyze_local', workspace.head, '--format', 'sarif', '--quiet', '--disable-version-check'],
+      args: ['analyze_local', workspace.head, '--format', 'sarif', '--quiet', '--disable-version-check', '--config', await trustedConfig(workspace, 'poutine.yml')],
       cwd: workspace.home,
       timeoutMs: context.timeoutMs,
       env: scannerEnv(workspace.home),
@@ -432,7 +439,10 @@ const hadolint: CodeScanner = {
     const { workspace } = context;
     const output = await context.run({
       binary: 'hadolint',
-      args: ['-f', 'sarif', '--no-fail', '--disable-ignore-pragma', ...targets.map((path) => absolute(workspace, path))],
+      args: [
+        '-f', 'sarif', '--no-fail', '--disable-ignore-pragma', '--config', await trustedConfig(workspace, 'hadolint.yaml'),
+        ...targets.map((path) => absolute(workspace, path)),
+      ],
       cwd: workspace.home,
       timeoutMs: context.timeoutMs,
       env: scannerEnv(workspace.home),
@@ -523,7 +533,7 @@ const trivy: CodeScanner = {
       binary: 'trivy',
       args: [
         'config', '--format', 'sarif', '--output', report, '--quiet', '--exit-code', '0', '--skip-check-update', '--skip-version-check',
-        '--disable-telemetry', '--cache-dir', join(workspace.home, 'trivy'), workspace.head,
+        '--disable-telemetry', '--config', '', '--ignorefile', '', '--cache-dir', join(workspace.home, 'trivy'), workspace.head,
       ],
       cwd: workspace.home,
       timeoutMs: context.timeoutMs,

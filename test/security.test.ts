@@ -23,7 +23,7 @@ import { parseCodeScanningAlerts } from '@/security/github';
 import { type ToolCommand, type ToolOutput, ToolTimeoutError, ToolUnavailableError, runTool, scannerEnv } from '@/security/process';
 import { parseSarif, repositoryPath } from '@/security/sarif';
 import { type ScanFile, type ScanSource, changedLines, lineOf, runSecurityScan, touchesChange } from '@/security/scan';
-import { SCANNER_CONFIG_FILES, opengrepRuleId, parseActionlint, parseShellcheck, parseTruffleHog, repoRuleId, trivyMessage } from '@/security/tools';
+import { disarmSuppressions, opengrepRuleId, parseActionlint, parseShellcheck, parseTruffleHog, repoRuleId, trivyMessage } from '@/security/tools';
 import type { DependencyAdvisory, ScanHit, SecurityScan } from '@/security/types';
 import { safeRelativePath } from '@/security/workspace';
 
@@ -52,12 +52,24 @@ describe('repositoryPath', () => {
   });
 });
 
-describe('scanner configuration from the pull request', () => {
-  it('recognizes the tools\' config and ignore files anywhere', () => {
-    for (const path of ['.gitleaks.toml', '.gitleaksignore', '.github/zizmor.yml', 'zizmor.yaml', 'sub/.shellcheckrc', '.github/actionlint.yaml', '.trivyignore', '.hadolint.yml', '.github/poutine.yml', '.semgrepignore']) {
-      expect(SCANNER_CONFIG_FILES(path), path).toBe(true);
-    }
-    for (const path of ['src/app.yml', 'k8s/deploy.yaml', '.github/workflows/ci.yml', 'gitleaks.md']) expect(SCANNER_CONFIG_FILES(path), path).toBe(false);
+describe('disarmSuppressions', () => {
+  it('turns the suppressions no tool option can ignore into plain comments, keeping line lengths', () => {
+    const text = [
+      'resource "aws_s3_bucket" "b" { #trivy:ignore:AVD-AWS-0086',
+      '  # tfsec:ignore:aws-s3-enable-versioning',
+      '# shellcheck disable=SC2086',
+      '      # shellcheck shell=bash disable=SC2115',
+      '# shellcheck shell=bash',
+      'echo "# shellcheck is a linter"',
+    ].join('\n');
+    const disarmed = disarmSuppressions(text);
+    expect(disarmed.split('\n').map((line) => line.length)).toEqual(text.split('\n').map((line) => line.length));
+    expect(disarmed).not.toMatch(/(trivy|tfsec):ignore/);
+    expect(disarmed).toContain('# lyzard-off disable=SC2086');
+    expect(disarmed).toContain('      # lyzard-off shell=bash disable=SC2115');
+    // Directives that do not disable anything, and text that is not a directive, stay.
+    expect(disarmed).toContain('# shellcheck shell=bash\n');
+    expect(disarmed).toContain('echo "# shellcheck is a linter"');
   });
 });
 
@@ -416,9 +428,11 @@ describe('runSecurityScan', () => {
     expect(scanned.some((arg) => arg.includes('bundle.js'))).toBe(false);
     // GuardDog inspected the new lodash version.
     expect(calls.find((call) => call.binary === 'guarddog')?.args).toEqual(['npm', 'scan', 'lodash', '--version', '4.17.15', '--output-format', 'json']);
-    // The pull request's own scanner configuration never reaches the tools.
-    expect(headReads).not.toContain('.gitleaks.toml');
-    expect(calls.find((call) => call.binary === 'gitleaks')?.args).toContain('--ignore-gitleaks-allow');
+    // A config file the pull request adds is scanned like any other file, but every tool loads Lyzard's.
+    expect(headReads).toContain('.gitleaks.toml');
+    const gitleaksArgs = calls.find((call) => call.binary === 'gitleaks')?.args ?? [];
+    expect(gitleaksArgs).toContain('--ignore-gitleaks-allow');
+    expect(gitleaksArgs[gitleaksArgs.indexOf('--config') + 1]).toMatch(/[\\/]home[\\/]gitleaks\.toml$/);
     expect(calls.find((call) => call.binary === 'opengrep')?.args).toContain('--disable-nosem');
     // No tool got the worker's environment.
     for (const call of calls) expect(Object.keys(call.env ?? {})).not.toContain('ANTHROPIC_API_KEY');
