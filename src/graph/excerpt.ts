@@ -95,7 +95,10 @@ export function excerptFile(
 export function usageExcerpt(content: string, names: string[], maxSites = 5): { text: string; used: string[] } | null {
   if (names.length === 0) return null;
   const lines = content.replace(/\r\n?/g, '\n').split('\n');
-  const pattern = new RegExp(`\\b(${names.map((name) => name.replace(/[$]/g, '\\$')).join('|')})\\b`);
+  // Every regex character escaped (Ruby's `valid?`, PHP's `$x`), longest names first, and identifier
+  // lookarounds instead of `\b`, which fails next to `$`.
+  const escaped = [...names].sort((a, b) => b.length - a.length).map((name) => name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'));
+  const pattern = new RegExp(`(?<![\\w$])(${escaped.join('|')})(?![\\w$])`);
   const sites: number[] = [];
   const used = new Set<string>();
   for (let index = 0; index < lines.length && sites.length < maxSites; index += 1) {

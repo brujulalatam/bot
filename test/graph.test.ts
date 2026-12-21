@@ -217,6 +217,14 @@ describe('excerptFile', () => {
     expect(usage.text).toContain('4| const user = await findUser(id);');
     expect(usageExcerpt('nothing here', ['findUser'])).toBeNull();
   });
+
+  it('matches names with regex characters as whole identifiers', () => {
+    const ruby = usageExcerpt('vali = 1\nfoo\nbar\nbaz\nok = valid?\n', ['valid?'])!;
+    expect(ruby.used).toEqual(['valid?']);
+    expect(ruby.text).toContain('5| ok = valid?');
+    expect(ruby.text).not.toContain('vali = 1');
+    expect(usageExcerpt('x = $config\n', ['$config'])?.used).toEqual(['$config']);
+  });
 });
 
 function tarHeader(name: string, size: number, type: string): Buffer {
