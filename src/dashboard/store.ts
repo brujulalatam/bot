@@ -9,7 +9,7 @@ import {
   extractStateToken,
   stateMarker,
 } from '@/dashboard/state';
-import type { Octokit, PrRef } from '@/github/types';
+import { type Octokit, type PrRef, isStatus } from '@/github/types';
 import type { Severity, Verdict } from '@/i18n/messages';
 import { type StateLedger, ledgerEntryFor, ledgerKey, stateDigest } from '@/ledger/types';
 
@@ -216,9 +216,26 @@ export function buildDashboardComment(state: DashboardState, options: RenderOpti
   return composeDashboard(prepareDashboard(state, options, secret), options);
 }
 
+/** Comment writes tried before giving up; GitHub's own refusals (permissions, a deleted comment) are not retried. */
+const COMMENT_ATTEMPTS = 3;
+
+async function writeComment<T>(context: DashboardContext, write: () => Promise<T>): Promise<T> {
+  for (let attempt = 1; ; attempt += 1) {
+    try {
+      return await write();
+    } catch (error) {
+      if (attempt >= COMMENT_ATTEMPTS || isStatus(error, 401, 403, 404, 410, 422)) throw error;
+      context.logger.warn({ err: error, attempt, pr: statePrKey(context.pr) }, 'could not write the dashboard comment, retrying');
+      await new Promise((resolve) => setTimeout(resolve, 1000 * 2 ** attempt));
+    }
+  }
+}
+
 /**
- * Records the state on the ledger first, then writes the comment. If the comment write fails, the
- * comment and the ledger disagree and the next load starts over: it never trusts an unrecorded state.
+ * Records the state on the ledger first, then writes the comment (with retries). If the comment write
+ * still fails, the comment and the ledger disagree and the next load starts over: it never trusts an
+ * unrecorded state. A repositioned dashboard is posted before the old one is deleted, so a failed post
+ * never leaves the pull request without one.
  */
 export async function saveDashboard(
   context: DashboardContext,
@@ -238,21 +255,26 @@ export async function saveDashboard(
   const body = composeDashboard(prepared, { ...options, anchor: handle.anchor });
   const { octokit, pr } = context;
 
-  if (handle.commentId !== null && reposition && handle.commentsAfter > 3) {
-    await octokit.rest.issues.deleteComment({ owner: pr.owner, repo: pr.repo, comment_id: handle.commentId });
-    handle.commentId = null;
-  }
-  if (handle.commentId === null) {
-    const { data } = await octokit.rest.issues.createComment({
-      owner: pr.owner,
-      repo: pr.repo,
-      issue_number: pr.number,
-      body,
-    });
+  const create = async (): Promise<void> => {
+    const { data } = await writeComment(context, () =>
+      octokit.rest.issues.createComment({ owner: pr.owner, repo: pr.repo, issue_number: pr.number, body }),
+    );
     handle.commentId = Number(data.id);
     handle.commentsAfter = 0;
+  };
+
+  if (handle.commentId === null) {
+    await create();
+  } else if (reposition && handle.commentsAfter > 3) {
+    // The new comment goes up first: if it cannot, the old one stays. `loadDashboard` reads the last one.
+    const previous = handle.commentId;
+    await create();
+    await octokit.rest.issues
+      .deleteComment({ owner: pr.owner, repo: pr.repo, comment_id: previous })
+      .catch((error: unknown) => context.logger.warn({ err: error, pr: statePrKey(context.pr) }, 'could not delete the previous dashboard comment'));
   } else {
-    await octokit.rest.issues.updateComment({ owner: pr.owner, repo: pr.repo, comment_id: handle.commentId, body });
+    const commentId = handle.commentId;
+    await writeComment(context, () => octokit.rest.issues.updateComment({ owner: pr.owner, repo: pr.repo, comment_id: commentId, body }));
   }
   await recordPullStatus(context, handle, options.headSha ?? null);
 }
