@@ -1,4 +1,4 @@
-import { defuseTags, promptAttribute } from '@/core/text';
+import { defuseTags, numberLines, promptAttribute } from '@/core/text';
 import { usageExcerpt } from '@/graph/excerpt';
 import type { CodeGraph } from '@/graph/graph';
 
@@ -77,6 +77,82 @@ export async function relatedUsages(
     usages.push({ path, names: excerpt.used.length > 0 ? excerpt.used : [...names], text: excerpt.text });
   }
   return usages;
+}
+
+export interface UsedDefinitions {
+  path: string;
+  /** Definitions of this file the changed files use. */
+  names: string[];
+  /** Line-numbered definitions: whole when short, else their first line. */
+  text: string;
+}
+
+/** A definition this long or shorter is shown whole; a longer one only by its first line. */
+const MAX_DEFINITION_LINES = 40;
+
+export const DEFAULT_USED: RelatedOptions = { maxFiles: 8, budgetChars: 10_000 };
+
+/**
+ * The other direction of the blast radius: definitions outside the pull request that its changed
+ * files use (an interface whose members a change calls, a helper's signature). Without them a review
+ * guesses whether `store.release` or `parse(text, options)` exists.
+ */
+export async function usedDefinitions(
+  graph: CodeGraph,
+  changed: string[],
+  inPullRequest: Set<string>,
+  read: (path: string) => Promise<string | null>,
+  options: RelatedOptions = DEFAULT_USED,
+): Promise<UsedDefinitions[]> {
+  const candidates = new Map<string, Set<string>>();
+  for (const path of changed) {
+    const references = new Set(graph.files.get(path)?.references ?? []);
+    for (const dependency of graph.dependencies(path)) {
+      if (inPullRequest.has(dependency)) continue;
+      const names = (graph.files.get(dependency)?.definitions ?? [])
+        .filter((definition) => definition.exported && definition.kind !== 'method' && references.has(definition.name))
+        .map((definition) => definition.name);
+      if (names.length === 0) continue;
+      const set = candidates.get(dependency) ?? new Set<string>();
+      for (const name of names) set.add(name);
+      candidates.set(dependency, set);
+    }
+  }
+
+  const ranks = graph.rank(changed);
+  const ordered = [...candidates].sort((a, b) => (ranks.get(b[0]) ?? 0) - (ranks.get(a[0]) ?? 0) || a[0].localeCompare(b[0]));
+  const result: UsedDefinitions[] = [];
+  let used = 0;
+  for (const [path, names] of ordered) {
+    if (result.length >= options.maxFiles) break;
+    const content = await read(path);
+    if (content === null) continue;
+    const lines = content.replace(/\r\n?/g, '\n').split('\n');
+    const blocks: string[] = [];
+    const shown: string[] = [];
+    for (const definition of graph.files.get(path)!.definitions) {
+      if (!names.has(definition.name) || definition.kind === 'method' || !definition.exported) continue;
+      const end = definition.endLine - definition.line + 1 <= MAX_DEFINITION_LINES ? definition.endLine : definition.line;
+      const block = lines.slice(definition.line - 1, end).join('\n');
+      if (block.trim() === '') continue;
+      blocks.push(numberLines(block, definition.line) + (end < definition.endLine ? ' …' : ''));
+      shown.push(definition.name);
+    }
+    if (blocks.length === 0) continue;
+    const text = blocks.join('\n\n');
+    if (used + text.length > options.budgetChars) continue;
+    used += text.length;
+    result.push({ path, names: shown, text });
+  }
+  return result;
+}
+
+export function usedDefinitionsSection(definitions: UsedDefinitions[]): string {
+  if (definitions.length === 0) return '';
+  const blocks = definitions.map(
+    (entry) => `<definitions path="${promptAttribute(entry.path)}" names="${promptAttribute(entry.names.join(', '))}">\n${defuseTags(entry.text)}\n</definitions>`,
+  );
+  return `<used_code note="definitions outside this pull request that its changed files use, line-numbered. Use them to check calls, members and types; report problems at the changed lines in the diff, never on these files.">\n${blocks.join('\n')}\n</used_code>`;
 }
 
 export function relatedSection(usages: RelatedUsage[]): string {

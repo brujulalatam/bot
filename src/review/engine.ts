@@ -31,7 +31,7 @@ export interface ReviewInput {
   maxContextChars: number;
   /** Show large changed files as excerpts instead of whole. */
   excerpts?: boolean;
-  /** Rendered `<related_code>` section: code outside the PR that uses what it changes. */
+  /** Rendered `<used_code>` and `<related_code>` sections: what the PR uses outside it, and who uses what it changes. */
   related?: string;
   /** Set when only the files changed since an earlier review are sent. */
   incremental?: IncrementalScope | null;

@@ -16,7 +16,7 @@ import { parsePatch } from '@/diff/patch';
 import { type SourceFile, changeAnchors } from '@/review/context';
 import { type ReviewInput, reviewQualityProblem, runReview, verdictFor } from '@/review/engine';
 import { type IncrementalPlan, mergeChecks, mergeWalkthrough, planIncremental } from '@/review/incremental';
-import { relatedSection, relatedUsages } from '@/review/related';
+import { relatedSection, relatedUsages, usedDefinitions, usedDefinitionsSection } from '@/review/related';
 import { postInlineComments } from '@/review/inline';
 import { renderSummarySection, upsertSummarySection } from '@/review/summary';
 import { pruneActions } from '@/jobs/prune';
@@ -98,8 +98,9 @@ export function reviewSignals(files: SourceFile[], config: RepoConfig, flagged: 
 }
 
 /**
- * The code outside the pull request that uses what it changes, found through the code graph.
- * Best effort: a graph that cannot be built only means a review without that section.
+ * The code outside the pull request that uses what it changes, and the definitions it uses there,
+ * found through the code graph. Best effort: a graph that cannot be built only means a review
+ * without those sections.
  */
 async function relatedContext(
   octokit: Octokit,
@@ -127,9 +128,11 @@ async function relatedContext(
     const changed = sent
       .filter((file) => file.patch !== null && file.status !== 'removed')
       .map((file) => ({ path: file.path, changedLines: changeAnchors(parsePatch(file.patch!)) }));
-    const usages = await relatedUsages(loaded.graph, changed, new Set(allFiles.map((file) => file.path)), loaded.read);
-    log.info({ graphFiles: loaded.graph.files.size, fetched: loaded.fetched, related: usages.length }, 'code graph');
-    return relatedSection(usages);
+    const inPullRequest = new Set(allFiles.map((file) => file.path));
+    const usages = await relatedUsages(loaded.graph, changed, inPullRequest, loaded.read);
+    const definitions = await usedDefinitions(loaded.graph, changed.map((source) => source.path), inPullRequest, loaded.read);
+    log.info({ graphFiles: loaded.graph.files.size, fetched: loaded.fetched, related: usages.length, used: definitions.length }, 'code graph');
+    return [usedDefinitionsSection(definitions), relatedSection(usages)].filter((section) => section !== '').join('\n\n');
   } catch (error) {
     log.warn({ err: error }, 'could not build the code graph');
     return '';

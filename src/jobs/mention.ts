@@ -1,12 +1,14 @@
 import { type PrJobContext, dashboardContext, renderOptions, repositoryScope } from '@/app/deps';
+import { chatContextFiles } from '@/chat/context';
 import { type ChatInput, type ChatThread, runChat } from '@/chat/engine';
 import { type Command, parseCommand } from '@/chat/commands';
-import { routePreferences } from '@/config/repo-config';
+import { type RepoConfig, createPathFilter, routePreferences } from '@/config/repo-config';
 import { fence, redactSecrets, sanitizeModelText, truncate } from '@/core/text';
 import type { SearchReplaceEdit } from '@/diff/edits';
 import type { HumanOption, StoredFinding } from '@/dashboard/state';
 import { loadDashboard, saveDashboard } from '@/dashboard/store';
 import { editsToChanges } from '@/fixes/changes';
+import { loadCodeGraph } from '@/github/code-graph';
 import { CommitError, commitChanges } from '@/github/commit';
 import { getFileText, looksBinary } from '@/github/files';
 import { hasWriteAccess } from '@/github/permissions';
@@ -119,6 +121,37 @@ interface BuiltRequest {
   onPushed?: (sha: string) => void;
 }
 
+/**
+ * Files outside the diff the request needs (the ones it names, the definitions the focus file uses),
+ * from the code graph. Best effort: without a graph the request only sees the diff and its thread.
+ */
+async function neededFiles(
+  context: PrJobContext,
+  info: PullRequestInfo,
+  config: RepoConfig,
+  focus: string[],
+  text: string,
+  shown: Set<string>,
+): Promise<Map<string, string>> {
+  if (!config.graph.enabled) return new Map();
+  try {
+    const keep = createPathFilter(config);
+    const loaded = await loadCodeGraph(context.octokit, context.pr, info.headSha, context.deps.symbols, {
+      maxFiles: config.graph.max_files,
+      ignore: (path) => !keep(path),
+    });
+    if (!loaded) return new Map();
+    const read = async (path: string): Promise<string | null> => {
+      const content = await loaded.read(path);
+      return content !== null && !looksBinary(content) ? content : null;
+    };
+    return await chatContextFiles(loaded.graph, focus, text, shown, read);
+  } catch (error) {
+    context.deps.logger.warn({ err: error }, 'could not load the files a request needs');
+    return new Map();
+  }
+}
+
 async function answer(
   context: PrJobContext,
   mention: Mention,
@@ -138,6 +171,9 @@ async function answer(
     const content = await getFileText(octokit, pr, path, info.headSha);
     if (content !== null && !looksBinary(content) && content.length <= 150_000) extraFiles.set(path, content);
   }
+  const shown = new Set([...diff.contents.keys(), ...extraFiles.keys()]);
+  const needed = await neededFiles(context, info, config, path ? [path] : [], built?.text ?? mention.request, shown);
+  for (const [file, content] of needed) extraFiles.set(file, content);
   const dashboard = await loadDashboard(dashboardContext(context));
   const canCommit = writer && info.sameRepo;
 

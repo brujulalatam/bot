@@ -47,9 +47,11 @@ export class CodeGraph {
   private readonly in = new Map<string, Map<string, number>>();
   private readonly byDirectory = new Map<string, string[]>();
   private readonly bySuffix = new Map<string, string[]>();
+  private readonly options: GraphOptions;
 
   constructor(files: Map<string, FileSymbols>, options: GraphOptions = {}) {
     this.files = files;
+    this.options = options;
     for (const path of [...files.keys()].sort()) {
       const directory = dirname(path);
       this.byDirectory.set(directory, [...(this.byDirectory.get(directory) ?? []), path]);
@@ -211,6 +213,15 @@ export class CodeGraph {
       default:
         return [];
     }
+  }
+
+  /**
+   * The repository files an import written in `from` points at (`./db.js`, `@/jobs/branches`): what a
+   * request that names a module, not a file, means.
+   */
+  resolveImport(from: string, specifier: string): string[] {
+    const language = this.files.get(from)?.language ?? 'typescript';
+    return this.resolve(from, specifier, language, this.options);
   }
 
   /** Files this file depends on, strongest first. */
