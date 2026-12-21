@@ -78,7 +78,7 @@ export async function analyzeCiFailures(context: PrJobContext, options: CiOption
   const keys = failures.map((failure) => failure.key).sort();
   const previous = handle.state.ci;
   const autofixAttempts = Math.max(handle.state.ciAutofixAttempts ?? 0, previous?.autofixAttempts ?? 0);
-  if (!options.force && previous?.sha === info.headSha && previous.analyzedKeys.join() === keys.join()) {
+  if (!options.force && previous?.sha === info.headSha && previous.error === null && previous.analyzedKeys.join() === keys.join()) {
     return 'unchanged';
   }
 
