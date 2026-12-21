@@ -246,6 +246,23 @@ describe('CI analysis', () => {
     expect(pathsInLog(log, 'app')).toEqual(['src/user.test.ts', 'src/user.ts', 'packages/core/src/index.ts', 'scripts/build.mjs']);
   });
 
+  it('puts the files of failing lines before the ones a test run lists as passing', () => {
+    // Vitest names every passing test file before the failure: those must not take the few slots.
+    const passing = Array.from({ length: 12 }, (_, index) => ` ✓ test/ok-${index}.test.ts (4 tests) 12ms`);
+    const log = [
+      '> tsc --noEmit -p tsconfig.json',
+      ...passing,
+      ' ❯ test/hardening.test.ts (8 tests | 1 failed) 40ms',
+      ' FAIL test/hardening.test.ts > hardens the CI',
+      'AssertionError: expected [] to deeply equal [ … ]',
+      ' ❯ test/hardening.test.ts:31:28',
+      '  at run (/home/runner/work/app/app/src/fixes/hardening.ts:12:3)',
+    ].join('\n');
+    const paths = pathsInLog(log, 'app');
+    expect(paths.slice(0, 3)).toEqual(['test/hardening.test.ts', 'src/fixes/hardening.ts', 'tsconfig.json']);
+    expect(paths.slice(3)).toEqual(passing.map((_, index) => `test/ok-${index}.test.ts`));
+  });
+
   it('accepts edits whose code the model saw with defused tags', () => {
     const diff = prepareDiffContext(input().files, 100_000);
     const extraFiles = new Map([['page.html', '<title>Old</title>\n']]);

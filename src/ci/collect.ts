@@ -31,19 +31,33 @@ const SOURCE_EXTENSIONS =
   'ts|tsx|js|jsx|mjs|cjs|py|go|rs|java|kt|kts|rb|php|cs|swift|c|cc|cpp|h|hpp|vue|svelte|astro|json|ya?ml|toml|gradle|sql|sh';
 const PATH_PATTERN = new RegExp(`((?:[A-Za-z]:)?[\\w@./\\\\-]*[\\w@-]\\.(?:${SOURCE_EXTENSIONS}))(?=[:(\\s'"\`),]|$)`, 'gm');
 
-/** Repository-relative file paths mentioned in a log (stack traces, compiler errors). */
+/** A line that reports a failure: a failed test or step, an error, a stack frame. */
+const FAILING_LINE = /\b(?:FAIL(?:ED|URE)?|ERROR|Error|error|failed|failure|panicked|Traceback|Exception)\b|[×✗✘❯●]|##\[error\]|^\s*at\s/;
+/** A line that reports something that passed: test runners list every passing file before the failures. */
+const PASSING_LINE = /[✓✔√]|\bPASS(?:ED)?\b|\bok\b/;
+
+/**
+ * Repository-relative file paths mentioned in a log (stack traces, compiler errors), the ones on
+ * failing lines first, then the rest, and the ones only on passing lines last: the job loads only a
+ * few, and a test run names every passing test file before the one that failed.
+ */
 export function pathsInLog(log: string, repoName: string): string[] {
-  const found = new Set<string>();
-  for (const match of log.matchAll(PATH_PATTERN)) {
-    let path = (match[1] ?? '').replace(/\\/g, '/');
-    const checkout = path.indexOf(`/${repoName}/${repoName}/`);
-    if (checkout !== -1) path = path.slice(checkout + repoName.length * 2 + 3);
-    else if (path.startsWith('/') || /^[A-Za-z]:\//.test(path)) continue;
-    path = path.replace(/^\.\//, '');
-    if (path.includes('node_modules/') || path.startsWith('../') || path.startsWith('/')) continue;
-    found.add(path);
+  const found = new Map<string, { rank: number; order: number }>();
+  for (const line of log.split('\n')) {
+    const rank = FAILING_LINE.test(line) ? 0 : PASSING_LINE.test(line) ? 2 : 1;
+    for (const match of line.matchAll(PATH_PATTERN)) {
+      let path = (match[1] ?? '').replace(/\\/g, '/');
+      const checkout = path.indexOf(`/${repoName}/${repoName}/`);
+      if (checkout !== -1) path = path.slice(checkout + repoName.length * 2 + 3);
+      else if (path.startsWith('/') || /^[A-Za-z]:\//.test(path)) continue;
+      path = path.replace(/^\.\//, '');
+      if (path.includes('node_modules/') || path.startsWith('../') || path.startsWith('/')) continue;
+      const seen = found.get(path);
+      if (!seen) found.set(path, { rank, order: found.size });
+      else if (rank < seen.rank) seen.rank = rank;
+    }
   }
-  return [...found];
+  return [...found].sort(([, a], [, b]) => a.rank - b.rank || a.order - b.order).map(([path]) => path);
 }
 
 export async function collectFailures(
