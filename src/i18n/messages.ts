@@ -77,6 +77,8 @@ export interface Messages {
   actionDone: (shortSha: string) => string;
   actionRerunDone: string;
   actionFailed: (reason: string) => string;
+  /** Why a dashboard action failed, shown through `actionFailed`. */
+  actionReasons: { fork: string; rerunRefused: string; commitError: string };
   appliedFinding: (shortSha: string) => string;
   checkHeader: { name: string; result: string; details: string };
   footer: (info: FooterInfo) => string;
@@ -210,6 +212,11 @@ const en: Messages = {
   actionDone: (sha) => `✅ Applied in ${sha}`,
   actionRerunDone: '✅ Re-run requested',
   actionFailed: (reason) => `⚠️ Could not apply: ${reason}`,
+  actionReasons: {
+    fork: 'the pull request comes from a fork',
+    rerunRefused: 'GitHub refused the re-run',
+    commitError: 'unexpected error while committing',
+  },
   appliedFinding: (sha) => `✅ Fixed in ${sha}`,
   checkHeader: { name: 'Check', result: 'Result', details: 'Details' },
   footer: ({ sha, route, input, cached, output, costUsd }) =>
@@ -395,6 +402,11 @@ const es: Messages = {
   actionDone: (sha) => `✅ Aplicado en ${sha}`,
   actionRerunDone: '✅ Se pidió volver a correrlos',
   actionFailed: (reason) => `⚠️ No se pudo aplicar: ${reason}`,
+  actionReasons: {
+    fork: 'el pull request viene de un fork',
+    rerunRefused: 'GitHub rechazó volver a correrlos',
+    commitError: 'error inesperado al hacer el commit',
+  },
   appliedFinding: (sha) => `✅ Arreglado en ${sha}`,
   checkHeader: { name: 'Chequeo', result: 'Resultado', details: 'Detalle' },
   footer: ({ sha, route, input, cached, output, costUsd }) =>

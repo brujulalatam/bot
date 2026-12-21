@@ -7,6 +7,7 @@ import { findingsToChanges } from '@/fixes/changes';
 import { CommitError, commitChanges } from '@/github/commit';
 import { loadRepoContext } from '@/github/repo-context';
 import { fetchPullRequest } from '@/github/types';
+import { messagesFor } from '@/i18n/messages';
 import { applyCiGroupFix } from '@/jobs/ci';
 
 function commitMessage(findings: StoredFinding[], requestedBy: string): string {
@@ -21,6 +22,7 @@ export async function runDashboardActions(context: PrJobContext, ids: string[], 
   const log = deps.logger.child({ pr: `${pr.owner}/${pr.repo}#${pr.number}`, job: 'actions' });
   const info = await fetchPullRequest(octokit, pr);
   const { config } = await loadRepoContext(octokit, pr, info.defaultBranch);
+  const m = messagesFor(config.language);
   const dashboard = dashboardContext(context);
   const render = renderOptions(context, config, info.headSha);
   const handle = await loadDashboard(dashboard);
@@ -41,7 +43,7 @@ export async function runDashboardActions(context: PrJobContext, ids: string[], 
         state.actions[id] = { state: 'done', message: '', commitSha: null };
       } catch (error) {
         log.warn({ err: error }, 're-run failed');
-        state.actions[id] = { state: 'failed', message: 'GitHub refused the re-run', commitSha: null };
+        state.actions[id] = { state: 'failed', message: m.actionReasons.rerunRefused, commitSha: null };
       }
       continue;
     }
@@ -60,7 +62,7 @@ export async function runDashboardActions(context: PrJobContext, ids: string[], 
     if (targets.length === 0) continue;
 
     if (!info.sameRepo) {
-      state.actions[id] = { state: 'failed', message: 'the pull request comes from a fork', commitSha: null };
+      state.actions[id] = { state: 'failed', message: m.actionReasons.fork, commitSha: null };
       continue;
     }
     state.actions[id] = { state: 'running', message: '', commitSha: null };
@@ -74,7 +76,7 @@ export async function runDashboardActions(context: PrJobContext, ids: string[], 
       state.actions[id] = { state: 'done', message: '', commitSha: commit.sha };
       log.info({ action: id, commit: commit.sha }, 'fix applied');
     } catch (error) {
-      const message = error instanceof CommitError ? error.message : 'unexpected error while committing';
+      const message = error instanceof CommitError ? error.message : m.actionReasons.commitError;
       if (!(error instanceof CommitError)) log.error({ err: error }, 'fix commit failed');
       state.actions[id] = { state: 'failed', message, commitSha: null };
     }
