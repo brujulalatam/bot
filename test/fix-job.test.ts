@@ -121,6 +121,7 @@ function fakeRepo(files: Record<string, string>) {
       refs.set(request.path.replace('/repos/acme/app/git/refs/heads/', ''), (request.body as { sha: string }).sha);
       return {};
     })
+    .on('GET /repos/acme/app/pulls', () => [])
     .on('POST /repos/acme/app/pulls', (request) => {
       pulls.push(request.body as Record<string, unknown>);
       return { number: 12, html_url: 'https://github.com/acme/app/pull/12' };
