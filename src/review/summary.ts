@@ -5,6 +5,15 @@ const START = '<!-- lyzard:summary:start -->';
 const END = '<!-- lyzard:summary:end -->';
 const SECTION_PATTERN = /<!-- lyzard:summary:start -->[\s\S]*?<!-- lyzard:summary:end -->/;
 
+/** A path as inline code, in a delimiter longer than any backtick run inside it, so it cannot close early. */
+function codeSpan(text: string): string {
+  const flat = text.replace(/[\r\n]+/g, ' ');
+  const longest = Math.max(0, ...Array.from(flat.matchAll(/`+/g), (match) => match[0].length));
+  const marker = '`'.repeat(longest + 1);
+  const pad = flat.startsWith('`') || flat.endsWith('`') ? ' ' : '';
+  return `${marker}${pad}${flat}${pad}${marker}`;
+}
+
 export function renderSummarySection(
   summary: string,
   walkthrough: Array<{ path: string; change: string }>,
@@ -12,7 +21,9 @@ export function renderSummarySection(
 ): string {
   const parts = [`### ${m.summaryHeading}`, '', sanitizeModelText(summary)];
   if (walkthrough.length > 0) {
-    const rows = walkthrough.map((entry) => `| \`${entry.path}\` | ${escapeTableCell(sanitizeModelText(entry.change))} |`);
+    const rows = walkthrough.map(
+      (entry) => `| ${escapeTableCell(codeSpan(entry.path))} | ${escapeTableCell(sanitizeModelText(entry.change))} |`,
+    );
     parts.push(
       '',
       `<details>`,

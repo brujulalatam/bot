@@ -3,7 +3,8 @@ import { describe, expect, it } from 'vitest';
 import { loadServerEnv } from '@/config/env';
 import { upsertEnvContent } from '@/config/env-file';
 import { createPathFilter, matchesBranch, parseRepoConfig } from '@/config/repo-config';
-import { upsertSummarySection } from '@/review/summary';
+import { messagesFor } from '@/i18n/messages';
+import { renderSummarySection, upsertSummarySection } from '@/review/summary';
 import { splitUnifiedDiff } from '@/local/git-diff';
 
 describe('parseRepoConfig', () => {
@@ -60,6 +61,13 @@ describe('upsertSummarySection', () => {
     expect(second).not.toContain('v1');
     expect(second).toContain('More author text');
     expect(second.match(/lyzard:summary:start/g)).toHaveLength(1);
+  });
+});
+
+describe('renderSummarySection', () => {
+  it('keeps a walkthrough path inside its table cell and code span', () => {
+    const section = renderSummarySection('s', [{ path: 'src/a`b|[x](https://evil).ts', change: 'c' }], messagesFor('en'));
+    expect(section).toContain('| ``src/a`b\\|[x](https://evil).ts`` | c |');
   });
 });
 
