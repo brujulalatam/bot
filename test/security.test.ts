@@ -97,13 +97,13 @@ describe('hiddenShellcheckDirectives', () => {
     expect(hiddenShellcheckDirectives('not: [valid')).toEqual([]);
   });
 
-  it('stays linear on hostile input at the file size cap and reports at most 20 lines', () => {
+  it('stays linear on hostile input at the file size cap and reports every hidden directive', () => {
     const line = 'shellcheck '.repeat(190_000); // ~2 MB with no "disable=": quadratic matching would take minutes
     const started = Date.now();
     expect(disarmSuppressions(line)).toBe(line);
     expect(hiddenShellcheckDirectives(`a: "${line}"\n`)).toEqual([]);
     const many = Array.from({ length: 5_000 }, (_, index) => `k${index}: "# shellcheck dis\\x61ble=SC2086"`).join('\n');
-    expect(hiddenShellcheckDirectives(many)).toEqual(Array.from({ length: 20 }, (_, index) => index + 1));
+    expect(hiddenShellcheckDirectives(many)).toEqual(Array.from({ length: 5_000 }, (_, index) => index + 1));
     expect(Date.now() - started).toBeLessThan(3_000);
   });
 });

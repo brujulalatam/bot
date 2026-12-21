@@ -87,9 +87,6 @@ async function trustedConfig(workspace: Workspace, name: keyof typeof TRUSTED_CO
 /** Lowercases ASCII letters only, so that every index still matches the original string. */
 const asciiLower = (text: string): string => text.replace(/[A-Z]+/g, (letters) => letters.toLowerCase());
 
-/** At most this many hidden directives are reported per workflow. */
-const MAX_HIDDEN_DIRECTIVES = 20;
-
 /**
  * Neutralizes the inline suppressions no tool option can turn off, keeping every line's length so
  * that line and column numbers still match the pull request: `trivy:ignore` and `tfsec:ignore`
@@ -146,11 +143,12 @@ export function hiddenShellcheckDirectives(text: string): number[] {
       visit(document, {
         Scalar(_key, node) {
           if (typeof node.value !== 'string' || !disablesShellcheck(node.value)) return undefined;
+          // Every one is kept: the changed-lines filter decides which reach the review, so a cap could
+          // let directives elsewhere in the file hide a new one.
           lines.add(lineCounter.linePos(node.range?.[0] ?? 0).line);
-          return lines.size >= MAX_HIDDEN_DIRECTIVES ? visit.BREAK : undefined;
+          return undefined;
         },
       });
-      if (lines.size >= MAX_HIDDEN_DIRECTIVES) break;
     }
   } catch {
     // Not YAML a tool can read either.
