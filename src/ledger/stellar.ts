@@ -172,8 +172,11 @@ export class StellarStateLedger implements StateLedger {
   private async record(key: Buffer, entry: LedgerEntry): Promise<LedgerReceipt> {
     for (let attempt = 1; ; attempt += 1) {
       const hash = await withRetries('write', this.options.logger, () => this.send(key, entry), WRITE_ATTEMPTS);
-      const result = await withRetries('poll', this.options.logger, () =>
-        this.server.pollTransaction(hash, { attempts: POLL_ATTEMPTS, sleepStrategy: rpc.BasicSleepStrategy }),
+      const result = await withRetries(
+        'poll',
+        this.options.logger,
+        () => this.server.pollTransaction(hash, { attempts: POLL_ATTEMPTS, sleepStrategy: rpc.BasicSleepStrategy }),
+        WRITE_ATTEMPTS,
       );
       if (result.status === rpc.Api.GetTransactionStatus.SUCCESS) {
         const seq = result.returnValue ? Number(scValToNative(result.returnValue)) : Number.NaN;
