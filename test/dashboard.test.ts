@@ -1,9 +1,12 @@
+import { createHash } from 'node:crypto';
 import { describe, expect, it } from 'vitest';
 import { actionId, newlyCheckedActionIds, parseActionId } from '@/dashboard/actions';
 import { DASHBOARD_MARKER, renderDashboardBody } from '@/dashboard/render';
 import { type DashboardState, type StoredFinding, decodeState, emptyState, encodeState, extractState } from '@/dashboard/state';
 import { buildDashboardComment } from '@/dashboard/store';
 import { containsSecret, defuseTags, promptAttribute, redactSecrets, sanitizeModelText } from '@/core/text';
+import { messagesFor } from '@/i18n/messages';
+import { renderInlineComment } from '@/review/inline';
 
 const finding = (overrides: Partial<StoredFinding> = {}): StoredFinding => ({
   id: 'abc12345',
@@ -114,6 +117,41 @@ describe('renderDashboardBody', () => {
     const body = renderDashboardBody(stateWithReview([finding()]), { ...options, language: 'es' });
     expect(body).toContain('Revisión de código');
     expect(body).toContain('Aplicar este arreglo');
+  });
+
+  it('shows every place a fix changes, and why a finding has no fix', () => {
+    const fix = {
+      original: 'return user.name;',
+      replacement: 'return user?.name ?? "";',
+      description: 'Guard against null.',
+      edits: [
+        { path: 'src/db.ts', find: 'lookup(id)', replace: 'lookup(id) ?? null' },
+        { path: 'test/app.test.ts', find: '', replace: 'test("null user");' },
+      ],
+    };
+    const body = renderDashboardBody(
+      stateWithReview([finding({ fix }), finding({ id: 'h1', severity: 'minor', fix: null, humanOnly: 'Which users may see this is a product decision.' })]),
+      options,
+    );
+    expect(body).toContain('`src/db.ts`');
+    expect(body).toContain('+lookup(id) ?? null');
+    expect(body).toContain('New file `test/app.test.ts`');
+    expect(body).toContain('🧑 **Needs a person:** Which users may see this is a product decision.');
+    expect(renderInlineComment(finding({ fix }), messagesFor('en'))).not.toContain('```suggestion');
+    expect(renderInlineComment(finding(), messagesFor('en'))).toContain('```suggestion');
+  });
+
+  it('keeps the fixes of minor findings while other parts can still shrink', () => {
+    const many = Array.from({ length: 12 }, (_, index) =>
+      finding({ id: `f${index}`, severity: 'minor', explanation: 'x'.repeat(4000), fix: { original: 'a', replacement: `fixed ${index}`, description: '' } }),
+    );
+    const state = stateWithReview(many);
+    // Text that does not compress, so the state alone needs the comment to shrink.
+    const noise = (index: number) => Array.from({ length: 4 }, (_, part) => createHash('sha256').update(`${index}:${part}`).digest('hex')).join('');
+    state.review!.walkthrough = Array.from({ length: 300 }, (_, index) => ({ path: `src/file${index}.ts`, change: noise(index) }));
+    const comment = buildDashboardComment(state, options, 'secret');
+    expect(comment.length).toBeLessThanOrEqual(65_000);
+    expect(extractState(comment, 'secret')!.review!.findings.every((stored) => stored.fix !== null)).toBe(true);
   });
 
   it('keeps huge dashboards under the GitHub comment limit', () => {

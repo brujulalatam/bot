@@ -54,6 +54,9 @@ export interface Messages {
   evidence: string;
   suggestedFix: string;
   showFix: string;
+  fixNewFile: (path: string) => string;
+  humanOnly: string;
+  fixInDashboard: string;
   lines: (start: number, end: number) => string;
   actionApplyFix: string;
   actionApplyAll: (count: number) => string;
@@ -164,6 +167,9 @@ const en: Messages = {
   evidence: 'Evidence',
   suggestedFix: 'Suggested fix',
   showFix: 'Show the suggested fix',
+  fixNewFile: (path) => `New file ${path}`,
+  humanOnly: 'Needs a person',
+  fixInDashboard: 'The fix also changes other places: apply it from the Lyzard comment of this pull request.',
   lines: (start, end) => (start === end ? `line ${start}` : `lines ${start}–${end}`),
   actionApplyFix: 'Apply this fix',
   actionApplyAll: (count) => `Apply all ${count} suggested fixes in one commit`,
@@ -326,6 +332,9 @@ const es: Messages = {
   evidence: 'Evidencia',
   suggestedFix: 'Arreglo sugerido',
   showFix: 'Ver el arreglo sugerido',
+  fixNewFile: (path) => `Archivo nuevo ${path}`,
+  humanOnly: 'Lo tiene que resolver una persona',
+  fixInDashboard: 'El arreglo también cambia otros lugares: aplicalo desde el comentario de Lyzard de este pull request.',
   lines: (start, end) => (start === end ? `línea ${start}` : `líneas ${start}–${end}`),
   actionApplyFix: 'Aplicar este arreglo',
   actionApplyAll: (count) => `Aplicar los ${count} arreglos sugeridos en un solo commit`,

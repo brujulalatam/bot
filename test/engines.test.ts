@@ -42,11 +42,12 @@ const output = (overrides: Partial<ReviewOutput> = {}): ReviewOutput => ({
       category: 'bug',
       title: 'Missing user crashes',
       explanation: 'db.find can return null.',
-      fix: { replacement: '  return user?.name ?? null;', description: 'Handle missing users.' },
+      fix: { replacement: '  return user?.name ?? null;', edits: [], description: 'Handle missing users.' },
       scanner_refs: [],
+      human_only: null,
     },
-    { previous_id: null, path: 'other.ts', start_line: 1, end_line: 1, severity: 'critical', category: 'bug', title: 'Not in diff', explanation: '', fix: null, scanner_refs: [] },
-    { previous_id: null, path: 'src/user.ts', start_line: 1, end_line: 1, severity: 'nit', category: 'style', title: 'Too small', explanation: '', fix: null, scanner_refs: [] },
+    { previous_id: null, path: 'other.ts', start_line: 1, end_line: 1, severity: 'critical', category: 'bug', title: 'Not in diff', explanation: '', fix: null, scanner_refs: [], human_only: null },
+    { previous_id: null, path: 'src/user.ts', start_line: 1, end_line: 1, severity: 'nit', category: 'style', title: 'Too small', explanation: '', fix: null, scanner_refs: [], human_only: null },
   ],
   resolved_previous_ids: [],
   checks: [{ name: 'changelog', status: 'fail', details: 'Not updated.' }],
@@ -122,7 +123,7 @@ describe('runReview', () => {
       path: 'index.html',
       start_line: 2,
       end_line: 2,
-      fix: { replacement: '‹title>All users‹/title>', description: 'Clearer title.' },
+      fix: { replacement: '‹title>All users‹/title>', edits: [], description: 'Clearer title.' },
     };
     const result = normalizeReview(output({ findings: [finding] }), input({ files }), prepareDiffContext(files, 100_000));
     expect(result.findings[0]?.fix).toMatchObject({ original: '<title>Users</title>', replacement: '<title>All users</title>' });
@@ -139,9 +140,55 @@ describe('runReview', () => {
   });
 
   it('drops a suggested fix whose code holds something shaped like a credential', () => {
-    const finding = { ...output().findings[0]!, fix: { replacement: `  return 'sk-ant-${'x'.repeat(30)}';`, description: 'Hard-code it.' } };
+    const finding = { ...output().findings[0]!, fix: { replacement: `  return 'sk-ant-${'x'.repeat(30)}';`, edits: [], description: 'Hard-code it.' } };
     const result = normalizeReview(output({ findings: [finding] }), input(), prepareDiffContext(input().files, 100_000));
     expect(result.findings[0]?.fix).toBeNull();
+  });
+
+  describe('fixes that change more than the reported lines', () => {
+    const db = 'export const db = {\n  find: (id: string) => lookup(id),\n};\n';
+    const withDb = input({
+      files: [...input().files, { path: 'src/db.ts', previousPath: null, status: 'modified', patch: '@@ -1,3 +1,3 @@\n export const db = {\n-  find: (id) => lookup(id),\n+  find: (id: string) => lookup(id),\n };', content: db }],
+    });
+    const withFix = (fix: ReviewOutput['findings'][number]['fix'], extra: Partial<ReviewOutput['findings'][number]> = {}): ReviewOutput =>
+      output({ findings: [{ ...output().findings[0]!, severity: 'minor', fix, ...extra }] });
+    const normalize = (out: ReviewOutput) => normalizeReview(out, withDb, prepareDiffContext(withDb.files, 100_000)).findings[0]!;
+
+    it('keeps edits to other places and files when every one applies to the files Claude saw', () => {
+      const finding = normalize(
+        withFix({
+          replacement: '  return user?.name ?? null;',
+          edits: [
+            { path: 'src/db.ts', find: '  find: (id: string) => lookup(id),', replace: '  find: (id: string): User | null => lookup(id),' },
+            { path: 'src/user.test.ts', find: '', replace: 'test("unknown user", () => {});\n' },
+          ],
+          description: 'Handle missing users and type the lookup.',
+        }),
+      );
+      expect(finding.fix?.edits).toHaveLength(2);
+      expect(finding.fix?.replacement).toBe('  return user?.name ?? null;');
+    });
+
+    it('keeps a fix whose reported lines stay the same when it changes other places', () => {
+      const finding = normalize(
+        withFix({ replacement: '  return user.name;', edits: [{ path: 'src/db.ts', find: 'lookup(id),', replace: 'lookup(id) ?? null,' }], description: 'Return null from the lookup.' }),
+      );
+      expect(finding.fix?.edits).toEqual([{ path: 'src/db.ts', find: 'lookup(id),', replace: 'lookup(id) ?? null,' }]);
+    });
+
+    it('drops the whole fix when an edit does not apply or leaves the repository', () => {
+      const missing = { path: 'src/db.ts', find: 'not in the file', replace: 'x' };
+      expect(normalize(withFix({ replacement: '  return user?.name ?? null;', edits: [missing], description: 'x' })).fix).toBeNull();
+      const outside = { path: '../secrets.ts', find: '', replace: 'x' };
+      expect(normalize(withFix({ replacement: '  return user?.name ?? null;', edits: [outside], description: 'x' })).fix).toBeNull();
+      const git = { path: '.git/hooks/pre-commit', find: '', replace: 'x' };
+      expect(normalize(withFix({ replacement: '  return user?.name ?? null;', edits: [git], description: 'x' })).fix).toBeNull();
+    });
+
+    it('says why a finding has no fix only when there is none', () => {
+      expect(normalize(withFix(null, { human_only: 'Which plan users get is a product decision.' })).humanOnly).toBe('Which plan users get is a product decision.');
+      expect(normalize(withFix(output().findings[0]!.fix, { human_only: 'ignored' })).humanOnly).toBeUndefined();
+    });
   });
 
   it('omits files that do not fit the budget', () => {

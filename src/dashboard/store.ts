@@ -164,6 +164,9 @@ export async function loadDashboard(context: DashboardContext): Promise<Dashboar
   };
 }
 
+/** The last shrink level: no fix is kept. */
+const MAX_SHRINK = 4;
+
 /** Drops the bulkiest optional parts of the state until the comment fits. */
 function shrink(state: DashboardState, level: number): DashboardState {
   const copy = structuredClone(state);
@@ -174,13 +177,14 @@ function shrink(state: DashboardState, level: number): DashboardState {
     copy.review.findings = copy.review.findings.map((finding) => ({
       ...finding,
       explanation: level >= 2 ? truncate(finding.explanation, 600) : finding.explanation,
-      fix: level >= 3 || (level >= 1 && (finding.severity === 'nit' || finding.severity === 'minor')) ? null : finding.fix,
+      // Every finding has a fix: they are dropped last, the smallest severities first.
+      fix: level >= 4 || (level >= 3 && (finding.severity === 'nit' || finding.severity === 'minor')) ? null : finding.fix,
     }));
   }
   if (copy.ci && level >= 2) {
     copy.ci.groups = copy.ci.groups.map((group) => ({ ...group, evidence: truncate(group.evidence, 800) }));
   }
-  if (copy.ci && level >= 3) copy.ci.groups = copy.ci.groups.map((group) => ({ ...group, edits: [] }));
+  if (copy.ci && level >= 4) copy.ci.groups = copy.ci.groups.map((group) => ({ ...group, edits: [] }));
   return copy;
 }
 
@@ -199,12 +203,12 @@ export function composeDashboard(prepared: PreparedDashboard, options: RenderOpt
 /** Picks the least-shrunk state whose comment fits, sized for the longest possible anchor line. */
 export function prepareDashboard(state: DashboardState, options: RenderOptions, secret: string): PreparedDashboard {
   const sizing = { ...options, anchor: ANCHOR_PLACEHOLDER };
-  for (let level = 0; level <= 3; level += 1) {
+  for (let level = 0; level <= MAX_SHRINK; level += 1) {
     const candidate = shrink(state, level);
     const prepared = { state: candidate, token: encodeState(candidate, secret), truncateBody: false };
     if (composeDashboard(prepared, sizing).length <= MAX_COMMENT_LENGTH) return prepared;
   }
-  const minimal = shrink(state, 3);
+  const minimal = shrink(state, MAX_SHRINK);
   return { state: minimal, token: encodeState(minimal, secret), truncateBody: true };
 }
 
