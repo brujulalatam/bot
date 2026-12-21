@@ -5,7 +5,9 @@ import { type Command, parseCommand } from '@/chat/commands';
 import { type RepoConfig, createPathFilter, routePreferences } from '@/config/repo-config';
 import { fence, redactSecrets, sanitizeModelText, truncate } from '@/core/text';
 import type { SearchReplaceEdit } from '@/diff/edits';
-import type { HumanOption, StoredFinding } from '@/dashboard/state';
+import { actionId } from '@/dashboard/actions';
+import type { CiGroupState, HumanOption, StoredFinding } from '@/dashboard/state';
+import { pathsInLog } from '@/ci/collect';
 import { loadDashboard, saveDashboard } from '@/dashboard/store';
 import { editsToChanges } from '@/fixes/changes';
 import { isManifest, syncLockfiles } from '@/fixes/npm-lock';
@@ -391,6 +393,63 @@ async function applyOption(
   }
 }
 
+/** The request for a CI failure the analysis explained but gave no edits for: its cause and suggested fix. */
+export function ciWriteRequest(group: CiGroupState): string {
+  return [
+    'Fix the CI failure below and push it as a commit. Change only what the fix needs; when it is in a test, keep what the test checks.',
+    '',
+    `Failure: ${group.title}`,
+    `Failing checks: ${group.jobs.join(', ')}`,
+    `Root cause: ${group.rootCause}`,
+    `Suggested fix: ${group.suggestedFix}`,
+    group.evidence.trim() !== '' ? `Evidence from the log:\n${group.evidence}` : '',
+  ]
+    .filter((line) => line !== '')
+    .join('\n');
+}
+
+/**
+ * Writes the fix a CI analysis suggested for a code-caused failure it gave no edits for, as a chat
+ * request (so it reads the files the failure names and pushes like one). The checkbox shows running,
+ * then done with the commit, or failed so it can be ticked again.
+ */
+async function writeCiFix(context: PrJobContext, mention: Mention, info: PullRequestInfo, writer: boolean, m: Messages, groupId: string): Promise<void> {
+  const dashboard = dashboardContext(context);
+  const { config } = await loadRepoContext(context.octokit, context.pr, info.defaultBranch);
+  const render = renderOptions(context, config, info.headSha);
+  const handle = await loadDashboard(dashboard);
+  const group = handle.state.ci?.groups.find((candidate) => candidate.id === groupId && candidate.category === 'code');
+  if (!group) {
+    await reply(context, mention, m.replies.ciWriteGone);
+    return;
+  }
+  const id = actionId({ kind: 'ci-write', groupId });
+  handle.state.actions[id] = { state: 'running', message: '', commitSha: null };
+  await saveDashboard(dashboard, handle, render);
+  const named = pathsInLog([group.evidence, group.rootCause, group.suggestedFix].join('\n'), context.pr.repo);
+  const outcome: { sha: string | null } = { sha: null };
+  try {
+    await answer(context, mention, info, writer, m, {
+      text: ciWriteRequest(group),
+      path: named[0] ?? '',
+      preface: mention.source === 'checkbox' ? [m.replies.ciWritePicked(mention.author, sanitizeModelText(group.title).replace(/\s+/g, ' ').trim())] : [],
+      onPushed: (sha) => {
+        outcome.sha = sha;
+      },
+    });
+  } finally {
+    try {
+      const latest = await loadDashboard(dashboard);
+      latest.state.actions[id] = outcome.sha
+        ? { state: 'done', message: '', commitSha: outcome.sha }
+        : { state: 'failed', message: m.actionReasons.ciWriteNothing, commitSha: null };
+      await saveDashboard(dashboard, latest, render);
+    } catch (error) {
+      context.deps.logger.error({ err: error, group: groupId }, 'could not record the outcome of a CI fix');
+    }
+  }
+}
+
 async function setPaused(context: PrJobContext, info: PullRequestInfo, paused: boolean): Promise<void> {
   const { config } = await loadRepoContext(context.octokit, context.pr, info.defaultBranch);
   const dashboard = dashboardContext(context);
@@ -476,6 +535,9 @@ export async function handleMention(context: PrJobContext, mention: Mention): Pr
       }
       case 'option':
         await applyOption(context, mention, info, writer, m, command);
+        return;
+      case 'ci-write':
+        await writeCiFix(context, mention, info, writer, m, command.groupId);
         return;
       case 'lockfile':
         await updateLockfile(context, mention, info, m);

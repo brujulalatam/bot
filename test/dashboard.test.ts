@@ -2,7 +2,8 @@ import { createHash } from 'node:crypto';
 import { describe, expect, it } from 'vitest';
 import { actionId, checkedActionIds, newlyCheckedActionIds, parseActionId, pickedOptions } from '@/dashboard/actions';
 import { DASHBOARD_MARKER, renderDashboardBody } from '@/dashboard/render';
-import { type DashboardState, type StoredFinding, decodeState, emptyState, encodeState, extractState } from '@/dashboard/state';
+import { type CiGroupState, type DashboardState, type StoredFinding, decodeState, emptyState, encodeState, extractState } from '@/dashboard/state';
+import { ciWriteRequest } from '@/jobs/mention';
 import { buildDashboardComment } from '@/dashboard/store';
 import { containsSecret, defuseTags, promptAttribute, redactSecrets, sanitizeModelText } from '@/core/text';
 import { messagesFor } from '@/i18n/messages';
@@ -262,6 +263,46 @@ describe('picked options', () => {
   });
 });
 
+describe('CI analysis actions', () => {
+  const group = (overrides: Partial<CiGroupState> = {}): CiGroupState => ({
+    id: 'a1b2c3d4',
+    jobs: ['CI / Test'],
+    category: 'code',
+    title: 'Hardening test reads the live ci.yml',
+    rootCause: 'The test reads `.github/workflows/ci.yml` from disk.',
+    evidence: 'FAIL test/workflow-hardening.test.ts',
+    suggestedFix: 'Use an inline fixture of the original workflow.',
+    edits: [],
+    commitMessage: null,
+    runIds: [7],
+    ...overrides,
+  });
+  const withCi = (groups: CiGroupState[]): DashboardState => {
+    const state = emptyState();
+    state.ci = { sha: 'a'.repeat(40), at: '2026-12-21T00:00:00Z', analyzedKeys: ['job:1'], groups, autofixAttempts: 0, usage: null, error: null };
+    return state;
+  };
+
+  it('offers to write a code fix the analysis only described, and to apply one it wrote', () => {
+    const described = renderDashboardBody(withCi([group()]), options);
+    expect(described).toContain('- [ ] Write this CI fix <!-- lyzard:action:ci-write:a1b2c3d4 -->');
+    expect(described).not.toContain('lyzard:action:ci-fix:');
+    const written = renderDashboardBody(withCi([group({ edits: [{ path: 'a.ts', find: 'x', replace: 'y' }], commitMessage: 'Fix' })]), options);
+    expect(written).toContain('lyzard:action:ci-fix:a1b2c3d4');
+    expect(written).not.toContain('lyzard:action:ci-write:');
+    // Flaky or infrastructure failures are re-run, not written.
+    expect(renderDashboardBody(withCi([group({ category: 'flaky' })]), options)).not.toContain('ci-write');
+  });
+
+  it('asks for the fix with its cause, suggestion and evidence', () => {
+    const text = ciWriteRequest(group());
+    expect(text).toContain('Failure: Hardening test reads the live ci.yml');
+    expect(text).toContain('Root cause: The test reads `.github/workflows/ci.yml` from disk.');
+    expect(text).toContain('Suggested fix: Use an inline fixture of the original workflow.');
+    expect(text).toContain('FAIL test/workflow-hardening.test.ts');
+  });
+});
+
 describe('checkbox actions', () => {
   it('detects boxes ticked by a person', () => {
     const before = '- [ ] Apply <!-- lyzard:action:fix:abc -->\n- [x] Done <!-- lyzard:action:ci-fix:g1 -->';
@@ -272,6 +313,8 @@ describe('checkbox actions', () => {
   it('parses action ids', () => {
     expect(parseActionId('fix:abc')).toEqual({ kind: 'fix', findingId: 'abc' });
     expect(parseActionId('ci-rerun:g1')).toEqual({ kind: 'ci-rerun', groupId: 'g1' });
+    expect(parseActionId('ci-write:a1b2c3d4')).toEqual({ kind: 'ci-write', groupId: 'a1b2c3d4' });
+    expect(actionId({ kind: 'ci-write', groupId: 'a1b2c3d4' })).toBe('ci-write:a1b2c3d4');
     expect(parseActionId('fix-all')).toEqual({ kind: 'fix-all' });
     expect(parseActionId('review')).toEqual({ kind: 'review' });
     expect(actionId({ kind: 'review' })).toBe('review');

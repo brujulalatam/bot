@@ -8,6 +8,8 @@ export type DashboardAction =
   | { kind: 'option'; findingId: string; option: number }
   | { kind: 'fix-all' }
   | { kind: 'ci-fix'; groupId: string }
+  /** A code-caused CI failure the analysis gave no edits for: Lyzard writes the fix it suggested. */
+  | { kind: 'ci-write'; groupId: string }
   | { kind: 'ci-rerun'; groupId: string }
   | { kind: 'review' };
 
@@ -21,6 +23,8 @@ export function actionId(action: DashboardAction): string {
       return 'fix-all';
     case 'ci-fix':
       return `ci-fix:${action.groupId}`;
+    case 'ci-write':
+      return `ci-write:${action.groupId}`;
     case 'ci-rerun':
       return `ci-rerun:${action.groupId}`;
     case 'review':
@@ -39,6 +43,7 @@ export function parseActionId(id: string): DashboardAction | null {
   if (!value) return null;
   if (kind === 'fix') return { kind: 'fix', findingId: value };
   if (kind === 'ci-fix') return { kind: 'ci-fix', groupId: value };
+  if (kind === 'ci-write') return { kind: 'ci-write', groupId: value };
   if (kind === 'ci-rerun') return { kind: 'ci-rerun', groupId: value };
   return null;
 }

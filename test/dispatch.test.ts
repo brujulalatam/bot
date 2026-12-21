@@ -156,6 +156,23 @@ describe('dispatchJob', () => {
     });
   });
 
+  it('turns a ticked CI fix to write into the write-ci-fix command, not the actions job', async () => {
+    const before = '<!-- lyzard:dashboard -->\n- [ ] Write this CI fix <!-- lyzard:action:ci-write:a1b2c3d4 -->';
+    await dispatchJob(
+      event('issue_comment', {
+        action: 'edited',
+        sender: dev,
+        issue: { number: 7, pull_request: {} },
+        comment: { id: 5, body: before.replace('[ ]', '[x]'), user: { login: 'lyzard[bot]' } },
+        changes: { body: { from: before } },
+      }),
+      github,
+      deps,
+    );
+    expect(queued()).toEqual(['pr.mention acme/app#7']);
+    expect(deps.jobs.jobs[0]!.payload).toMatchObject({ mention: { kind: 'issue', commentId: 5, author: 'dev', request: 'write ci fix a1b2c3d4', source: 'checkbox' } });
+  });
+
   it('turns a ticked option in a finding review comment into the command in its thread, for collaborators only', async () => {
     const body = (marks: string) =>
       [

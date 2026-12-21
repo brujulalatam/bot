@@ -108,6 +108,8 @@ function renderCiGroup(group: CiGroupState, state: DashboardState, m: Messages):
   const actions: string[] = [];
   if (group.category === 'code' && group.edits.length > 0) {
     actions.push(actionLine(state, actionId({ kind: 'ci-fix', groupId: group.id }), m.actionApplyCiFix, m));
+  } else if (group.category === 'code' && group.suggestedFix.trim() !== '') {
+    actions.push(actionLine(state, actionId({ kind: 'ci-write', groupId: group.id }), m.actionWriteCiFix, m));
   }
   if (group.category !== 'code' && group.runIds.length > 0) {
     actions.push(actionLine(state, actionId({ kind: 'ci-rerun', groupId: group.id }), m.actionRerun, m));
