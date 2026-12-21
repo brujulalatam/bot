@@ -52,6 +52,17 @@ project: # whole-project reviews, started from the web app
   max_context_chars: 1200000 # how much of the branch Lyzard reads (50K–3M characters)
   ignore_paths: ["fixtures/**"] # on top of review.ignore_paths and the built-in list
 
+security: # security scanners run before each review (docs/security-scanners.md)
+  enabled: true # SAST, secrets, CI/CD, IaC, containers and dependencies on the changed files
+  scope: changed_lines # changed_lines | changed_files — where a result must sit to count
+  skip_tools: [] # e.g. [hadolint, shellcheck]; ids: opengrep, bandit, gitleaks, trufflehog, zizmor, actionlint, poutine, hadolint, shellcheck, trivy, osv-scanner, guarddog, github-code-scanning, github-dependency-review
+  ignore_paths: ["test/fixtures/**"] # on top of review.ignore_paths
+  dependencies: true # look up added or updated dependencies in vulnerability databases (OSV)
+  malicious_packages: true # inspect added or updated npm and PyPI packages for malicious code (GuardDog)
+  max_package_checks: 10 # most packages inspected per review
+  github_alerts: true # also read GitHub code scanning alerts and dependency review, where the repository has them
+# Your own Opengrep rules: put them in .lyzard/opengrep/*.yml on the default branch.
+
 merge:
   auto: false # merge once the changes Lyzard asked for are made and every check passed, then delete the branch
   method: merge # merge | squash | rebase

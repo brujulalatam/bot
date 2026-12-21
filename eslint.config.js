@@ -2,7 +2,8 @@ import js from '@eslint/js';
 import tseslint from 'typescript-eslint';
 
 export default tseslint.config(
-  { ignores: ['**/dist/**', '**/node_modules/**', '**/coverage/**', 'contracts/**'] },
+  // security-rules/ holds deliberately vulnerable test files for the Opengrep rules.
+  { ignores: ['**/dist/**', '**/node_modules/**', '**/coverage/**', 'contracts/**', 'security-rules/**'] },
   js.configs.recommended,
   ...tseslint.configs.recommended,
   {

@@ -1,0 +1,123 @@
+# Lyzard's own Opengrep rules for Go (Apache-2.0).
+rules:
+  - id: lyzard.go.command-through-shell
+    languages: [go]
+    severity: ERROR
+    message: A command runs through a shell with a string that is not a constant; input in it can inject commands.
+    metadata: { cwe: 'CWE-78: OS Command Injection', owasp: 'A03:2021 - Injection', confidence: MEDIUM, category: security }
+    patterns:
+      - pattern-either:
+          - pattern: exec.Command("$SH", "-c", $CMD, ...)
+          - pattern: exec.CommandContext($CTX, "$SH", "-c", $CMD, ...)
+      - metavariable-regex:
+          metavariable: $SH
+          regex: ^(sh|bash|zsh|/bin/sh|/bin/bash|cmd|cmd.exe|powershell|pwsh)$
+      - pattern-not: exec.Command("$SH", "-c", "...", ...)
+      - pattern-not: exec.CommandContext($CTX, "$SH", "-c", "...", ...)
+
+  - id: lyzard.go.sql-built-from-strings
+    languages: [go]
+    severity: ERROR
+    message: A SQL statement is built with Sprintf or concatenation; use placeholders and pass the values as arguments.
+    metadata: { cwe: "CWE-89: SQL Injection", owasp: 'A03:2021 - Injection', confidence: MEDIUM, category: security }
+    patterns:
+      - pattern-either:
+          - pattern: $DB.$Q($ARG, ...)
+          - pattern: $DB.$Q($CTX, $ARG, ...)
+          - pattern: |
+              $S := $ARG
+              ...
+              $DB.$Q($S, ...)
+          - pattern: |
+              $S := $ARG
+              ...
+              $DB.$Q($CTX, $S, ...)
+      - metavariable-regex:
+          metavariable: $Q
+          regex: ^(Query|QueryContext|QueryRow|QueryRowContext|Exec|ExecContext|Prepare|PrepareContext|Raw|Select|Get)$
+      - metavariable-pattern:
+          metavariable: $ARG
+          pattern-either:
+            - pattern: fmt.Sprintf(...)
+            - pattern: $A + $B
+      - metavariable-regex:
+          metavariable: $ARG
+          regex: (?is)^.*\b(select|insert|update|delete|replace|create|drop|alter|truncate|where|values|order by|group by)\b.*$
+
+  - id: lyzard.go.tls-verification-disabled
+    languages: [go]
+    severity: ERROR
+    message: InsecureSkipVerify turns off certificate checks, so anyone on the network path can impersonate the server.
+    metadata: { cwe: 'CWE-295: Improper Certificate Validation', owasp: 'A02:2021 - Cryptographic Failures', confidence: HIGH, category: security }
+    pattern: 'tls.Config{..., InsecureSkipVerify: true, ...}'
+
+  - id: lyzard.go.unescaped-html-template
+    languages: [go]
+    severity: WARNING
+    message: template.HTML/JS/URL marks this value as safe, so html/template stops escaping it (XSS if it holds user input).
+    metadata: { cwe: "CWE-79: Cross-site Scripting", owasp: 'A03:2021 - Injection', confidence: LOW, category: security }
+    patterns:
+      - pattern-either:
+          - pattern: template.HTML($X)
+          - pattern: template.JS($X)
+          - pattern: template.URL($X)
+          - pattern: template.HTMLAttr($X)
+      - pattern-not: template.HTML("...")
+      - pattern-not: template.JS("...")
+      - pattern-not: template.URL("...")
+      - pattern-not: template.HTMLAttr("...")
+
+  - id: lyzard.go.weak-randomness-for-secrets
+    languages: [go]
+    severity: WARNING
+    message: math/rand is predictable; secrets and tokens need crypto/rand.
+    metadata: { cwe: 'CWE-338: Use of Cryptographically Weak PRNG', owasp: 'A02:2021 - Cryptographic Failures', confidence: MEDIUM, category: security }
+    patterns:
+      - pattern-inside: |
+          import "math/rand"
+          ...
+      - pattern: $NAME := <... rand.$F(...) ...>
+      - metavariable-regex:
+          metavariable: $NAME
+          regex: (?i).*(token|secret|password|nonce|salt|otp|apikey|session|csrf).*
+
+  - id: lyzard.go.weak-hash
+    languages: [go]
+    severity: INFO
+    message: MD5 and SHA-1 are broken for security use (signatures, passwords, tokens); fine only for checksums.
+    metadata: { cwe: 'CWE-327: Use of a Broken or Risky Cryptographic Algorithm', owasp: 'A02:2021 - Cryptographic Failures', confidence: LOW, category: security }
+    pattern-either:
+      - pattern: md5.New()
+      - pattern: md5.Sum(...)
+      - pattern: sha1.New()
+      - pattern: sha1.Sum(...)
+
+  - id: lyzard.go.path-from-request
+    languages: [go]
+    severity: ERROR
+    message: A file path comes from the HTTP request; without cleaning and a root check it reads or writes any file (path traversal).
+    metadata: { cwe: "CWE-22: Path Traversal", owasp: 'A01:2021 - Broken Access Control', confidence: MEDIUM, category: security }
+    mode: taint
+    pattern-sources:
+      - pattern-either:
+          - pattern: $R.URL.Query().Get(...)
+          - pattern: $R.FormValue(...)
+          - pattern: $R.PostFormValue(...)
+          - pattern: $R.PathValue(...)
+          - pattern: mux.Vars(...)
+          - pattern: $C.Param(...)
+          - pattern: $C.Query(...)
+    pattern-sanitizers:
+      - pattern: filepath.Base(...)
+    pattern-sinks:
+      - pattern-either:
+          - pattern: os.Open(...)
+          - pattern: os.OpenFile(...)
+          - pattern: os.ReadFile(...)
+          - pattern: os.WriteFile(...)
+          - pattern: os.Remove(...)
+          - pattern: os.RemoveAll(...)
+          - pattern: http.ServeFile($W, $R, $P)
+          - pattern: exec.Command(...)
+          - pattern: http.Get(...)
+          - pattern: http.Redirect($W, $R, $U, ...)

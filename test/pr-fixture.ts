@@ -19,6 +19,7 @@ export const REVIEW_OUTPUT = {
       title: 'Missing users crash getUser',
       explanation: '`db.find` returns null for unknown ids.',
       fix: { replacement: '  return user?.name ?? null;', description: 'Return null for unknown users.' },
+      scanner_refs: [] as string[],
     },
   ],
   resolved_previous_ids: [],

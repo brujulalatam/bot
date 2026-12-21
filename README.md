@@ -26,6 +26,7 @@ dashboard ───────────────┘
 | **One living dashboard** | A single comment with collapsible sections: CI failure analysis, code review, checks & automations, tips. It is edited in place and moved down after a push when it got buried. |
 | **Few inline comments** | Only findings at or above `inline_min_severity` (default `major`) get an inline comment, with a GitHub suggestion block when there is a fix. Fixed issues get their threads resolved. |
 | **One-click fixes** | Each finding with a fix has an "Apply this fix" checkbox (plus "apply all"). Ticking it commits the fix to the PR branch, never force-pushing. |
+| **Security scan** | Before each review, a dozen pinned security tools scan the changed files: Opengrep with Lyzard's own rules (and yours in `.lyzard/opengrep`), Bandit, Gitleaks, TruffleHog, zizmor, actionlint, poutine, Hadolint, ShellCheck and Trivy, plus OSV-Scanner and GuardDog for the dependencies a PR adds or updates. Results on the changed lines reach Claude as leads it must confirm in the code; vulnerable or malicious new dependencies become findings of their own. See [docs/security-scanners.md](docs/security-scanners.md). |
 | **CI failure analysis** | When GitHub Actions (or another CI reporting check runs) fails, Lyzard reads the logs, groups failures with the same root cause, classifies them as code / flaky / infrastructure, and offers a fix or a re-run. Optional autofix with an attempt limit. |
 | **Chat** | Mention `@lyzard` in a PR comment or an inline thread to ask a question or request a change (`@lyzard rename this to fetchUser`). Change requests are pushed as a commit. |
 | **PR summary** | Adds a summary and a per-file walkthrough to the PR description, inside markers, without touching the author's text. |
@@ -146,6 +147,9 @@ Worker settings live in `.env` (see `.env.example`):
 | `LYZARD_STATE_SECRET` | `GITHUB_WEBHOOK_SECRET` | Signs the dashboard state and derives its on-chain keys. Changing it starts every PR over. |
 | `LYZARD_LEDGER` | `stellar` | `none` runs without the contract (signature only, no replay protection). |
 | `STELLAR_NETWORK`, `STELLAR_RPC_URL`, `STELLAR_CONTRACT_ID`, `STELLAR_WRITER_SECRET` | testnet | Written by `npm run ledger:deploy`. Mainnet needs `STELLAR_RPC_URL`. |
+| `LYZARD_SECURITY_SCAN` | `on` | `off` skips the security scanners on every repository (they ship in the Docker image). |
+| `LYZARD_SECURITY_RULES_DIR` | `./security-rules` | Lyzard's Opengrep rule pack. |
+| `LYZARD_SECURITY_TIMEOUT_SECONDS` | `240` | Time limit of each security tool run. |
 
 Per-repository settings live in `.lyzard.yml` on the default branch; `.lyzard.example.yml` documents
 every key. Lyzard never reads its configuration from the pull request itself.
@@ -266,6 +270,10 @@ days); every later state costs about 0.0005 XLM. The writer account pays these f
   instructions. Model output is sanitized before posting (no hidden markers, no accidental @mentions,
   credentials redacted), and fixes whose code looks like a credential are never offered.
 - Whole-project reviews never send credential files to Claude.
+- Security scanners run on a temporary copy of the changed files, with a bare environment (none of the
+  bot's keys), a time limit and an output cap. Secret scanners never verify a credential with its
+  provider, and no secret value is kept or shown: only the detector, file and line. Scanner output
+  reaches Claude as untrusted data, like the diff.
 - The bot talks to the backend with one bearer key (`BOT_API_KEY`) and keeps the GitHub App key, the
   Claude key and the Stellar writer secret to itself; the backend never sees them.
 

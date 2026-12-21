@@ -4,7 +4,7 @@ import type { DashboardState, ReviewState, StoredFinding } from '@/dashboard/sta
 import { loadDashboard, saveDashboard } from '@/dashboard/store';
 import { type CheckRunAction, REVIEW_AGAIN_ACTION, completeCheckRun, startCheckRun } from '@/github/checks';
 import { loadCodeGraph } from '@/github/code-graph';
-import { changedSince, getFileText, listPrFiles, looksBinary } from '@/github/files';
+import { type PrFile, changedSince, getFileText, listPrFiles, looksBinary } from '@/github/files';
 import { loadRepoContext } from '@/github/repo-context';
 import { resolveThreads } from '@/github/threads';
 import { type Octokit, type PullRequestInfo, fetchPullRequest } from '@/github/types';
@@ -21,6 +21,10 @@ import { renderSummarySection, upsertSummarySection } from '@/review/summary';
 import { pruneActions } from '@/jobs/prune';
 import type { TaskSignals } from '@/routing/router';
 import { createSensitivityCheck, diffStats } from '@/routing/signals';
+import { scannerFindings } from '@/security/findings';
+import { githubScanSource } from '@/security/github';
+import { runSecurityScan, summarizeScan } from '@/security/scan';
+import { SCAN_SEVERITY_RANK, type SecurityScan } from '@/security/types';
 
 export type ReviewTrigger = 'auto' | 'manual';
 
@@ -39,9 +43,9 @@ export function skipReason(pr: PullRequestInfo, config: RepoConfig, state: Dashb
 }
 
 /** Changed files with their diff and, for the biggest changes, the full new content. */
-export async function collectSourceFiles(octokit: Octokit, pr: PullRequestInfo, config: RepoConfig): Promise<SourceFile[]> {
+export async function collectSourceFiles(octokit: Octokit, pr: PullRequestInfo, config: RepoConfig, listed?: PrFile[]): Promise<SourceFile[]> {
   const keep = createPathFilter(config);
-  const files = (await listPrFiles(octokit, pr.ref)).filter((file) => keep(file.path));
+  const files = (listed ?? (await listPrFiles(octokit, pr.ref))).filter((file) => keep(file.path));
   const withContent = new Set(
     files
       .filter((file) => file.status !== 'removed' && file.patch !== null)
@@ -77,8 +81,10 @@ function blankReview(sha: string): ReviewState {
   };
 }
 
-export function reviewSignals(files: SourceFile[], config: RepoConfig): TaskSignals {
-  const stats = diffStats(files, createSensitivityCheck(config.routing.sensitive_paths));
+/** `flagged`: files where the security scan found something high or critical, routed like sensitive ones. */
+export function reviewSignals(files: SourceFile[], config: RepoConfig, flagged: Set<string> = new Set()): TaskSignals {
+  const sensitive = createSensitivityCheck(config.routing.sensitive_paths);
+  const stats = diffStats(files, (path) => sensitive(path) || flagged.has(path));
   return {
     task: 'review',
     files: stats.files,
@@ -149,6 +155,46 @@ export function reviewedPaths(files: SourceFile[], omitted: string[]): string[] 
   return files.filter((file) => !skipped.has(file.path)).map((file) => file.path);
 }
 
+/**
+ * Runs the security scanners on the pull request's files. Best effort: a scan that cannot run only
+ * means a review without its results.
+ */
+async function securityScan(
+  context: PrJobContext,
+  info: PullRequestInfo,
+  config: RepoConfig,
+  listed: PrFile[],
+  sources: SourceFile[],
+  log: Logger,
+): Promise<SecurityScan | null> {
+  const settings = context.deps.security;
+  if (!settings || !config.security.enabled) return null;
+  try {
+    const known = new Map(sources.filter((file) => file.content !== null).map((file) => [file.path, file.content!]));
+    const scan = await runSecurityScan({
+      files: listed,
+      keep: createPathFilter(config),
+      config: config.security,
+      source: githubScanSource(context.octokit, info, known),
+      settings,
+    });
+    log.info(
+      {
+        tools: Object.fromEntries(scan.tools.map((tool) => [tool.id, tool.status === 'ok' ? tool.results : tool.status])),
+        hits: scan.hits.length,
+        outside: scan.outside,
+        advisories: scan.advisories.length,
+        packages: scan.packages.length,
+      },
+      'security scan',
+    );
+    return scan;
+  } catch (error) {
+    log.warn({ err: error }, 'security scan failed');
+    return null;
+  }
+}
+
 function checkRunSummary(findings: StoredFinding[], m: ReturnType<typeof messagesFor>): string {
   if (findings.length === 0) return '';
   return findings.map((finding) => `- ${m.severity[finding.severity]} — ${finding.title} (\`${finding.path}:${finding.startLine}\`)`).join('\n');
@@ -198,19 +244,51 @@ export async function reviewPullRequest(context: PrJobContext, trigger: ReviewTr
     log.warn({ err: error }, 'could not create the check run (missing checks permission?)');
   }
 
+  const finishCheckRun = async (findings: StoredFinding[], summary: string): Promise<void> => {
+    if (!checkRunId) return;
+    const blocking = findings.filter((finding) => config.review.block_on.includes(finding.severity));
+    await completeCheckRun(
+      octokit,
+      pr,
+      checkRunId,
+      blocking.length > 0 ? 'failure' : 'success',
+      blocking.length > 0 ? m.checkRunTitle.blocked(blocking.length) : m.checkRunTitle.passed,
+      checkRunSummary(blocking, m) || summary,
+      checkActions,
+    );
+  };
+
   try {
-    const allFiles = await collectSourceFiles(octokit, info, config);
+    const listed = await listPrFiles(octokit, info.ref);
+    const allFiles = await collectSourceFiles(octokit, info, config, listed);
+    const scan = await securityScan(context, info, config, listed, allFiles, log);
+    const scanned = scan ? scannerFindings(scan, m, config.review.min_severity) : [];
     if (allFiles.every((file) => file.patch === null)) {
-      handle.state.review = { ...blankReview(info.headSha), note: m.nothingToReview };
+      // Nothing for Claude to read (only lockfiles, binaries or ignored files); the scan may still
+      // have found vulnerable or malicious dependencies.
+      handle.state.review = {
+        ...blankReview(info.headSha),
+        note: m.nothingToReview,
+        findings: scanned,
+        verdict: verdictFor(scanned),
+        ...(scan ? { security: summarizeScan(scan, 0, 0) } : {}),
+      };
       handle.state.reviewingSha = null;
       await saveDashboard(dashboard, handle, render);
-      if (checkRunId) {
+      if (scanned.length > 0) await finishCheckRun(scanned, m.nothingToReview);
+      else if (checkRunId) {
         await completeCheckRun(octokit, pr, checkRunId, 'skipped', m.checkRunTitle.skipped, m.nothingToReview, checkActions);
       }
       return;
     }
 
-    const previousReview = handle.state.review;
+    // Findings of the scan itself are recomputed on every review: never carried or shown to Claude.
+    const previousReview = handle.state.review
+      ? { ...handle.state.review, findings: handle.state.review.findings.filter((finding) => !finding.scanner) }
+      : null;
+    const flagged = new Set(
+      (scan?.hits ?? []).filter((hit) => SCAN_SEVERITY_RANK[hit.severity] >= SCAN_SEVERITY_RANK.high).map((hit) => hit.path),
+    );
     const plan = await incrementalPlan(octokit, info, config, previousReview, trigger, allFiles);
     const sinceShort = previousReview?.sha.slice(0, 7) ?? '';
     let summary: string;
@@ -226,7 +304,7 @@ export async function reviewPullRequest(context: PrJobContext, trigger: ReviewTr
         pr,
         resolved.filter((finding) => finding.inlineCommentId !== null).map((finding) => finding.inlineCommentId!),
       ).catch((error: unknown) => log.warn({ err: error }, 'could not resolve fixed review threads'));
-      findings = plan.carried;
+      findings = [...plan.carried, ...scanned].sort((a, b) => SEVERITY_RANK[b.severity] - SEVERITY_RANK[a.severity]);
       summary = previousReview.summary;
       walkthrough = mergeWalkthrough(previousReview.walkthrough, [], plan.unchanged);
       handle.state.review = {
@@ -241,6 +319,7 @@ export async function reviewPullRequest(context: PrJobContext, trigger: ReviewTr
         note: m.carriedForwardNote(sinceShort),
         walkthrough,
         reviewedFiles: allFiles.map((file) => file.path),
+        security: scan ? summarizeScan(scan, 0, 0) : undefined,
       };
       log.info({ carried: findings.length }, 'nothing reviewable changed since the last review');
     } else {
@@ -265,6 +344,7 @@ export async function reviewPullRequest(context: PrJobContext, trigger: ReviewTr
         maxContextChars: config.review.max_context_chars,
         excerpts: config.review.excerpts,
         related,
+        scanHits: scan?.hits ?? [],
         incremental:
           plan && previousReview
             ? { sinceSha: previousReview.sha, unchanged: plan.unchanged, previousSummary: previousReview.summary, previousChecks: previousReview.checks }
@@ -272,7 +352,7 @@ export async function reviewPullRequest(context: PrJobContext, trigger: ReviewTr
       };
       const { result, usage } = await deps.router.run(
         repositoryScope(context),
-        reviewSignals(files, config),
+        reviewSignals(files, config, flagged),
         routePreferences(config, 'review'),
         {
           attempt: (choice) => runReview(deps.llm, input, choice),
@@ -293,7 +373,7 @@ export async function reviewPullRequest(context: PrJobContext, trigger: ReviewTr
         log.warn({ err: error }, 'could not resolve fixed review threads'),
       );
 
-      findings = [...fresh, ...(plan?.carried ?? [])].sort((a, b) => SEVERITY_RANK[b.severity] - SEVERITY_RANK[a.severity]);
+      findings = [...fresh, ...(plan?.carried ?? []), ...scanned].sort((a, b) => SEVERITY_RANK[b.severity] - SEVERITY_RANK[a.severity]);
       summary = result.summary;
       walkthrough = plan ? mergeWalkthrough(previousReview?.walkthrough, result.walkthrough, plan.unchanged) : result.walkthrough;
       handle.state.review = {
@@ -309,6 +389,7 @@ export async function reviewPullRequest(context: PrJobContext, trigger: ReviewTr
         note: plan ? m.incrementalNote(files.length, sinceShort) : null,
         walkthrough,
         reviewedFiles: [...(plan?.unchanged ?? []), ...reviewedPaths(files, result.omittedFiles)],
+        ...(scan ? { security: summarizeScan(scan, result.scanShown, result.scanConfirmed) } : {}),
       };
       log.info(
         { findings: fresh.length, carried: plan?.carried.length ?? 0, resolved: result.resolvedIds.length, incremental: plan !== null },
@@ -332,18 +413,7 @@ export async function reviewPullRequest(context: PrJobContext, trigger: ReviewTr
       }
     }
 
-    if (checkRunId) {
-      const blocking = findings.filter((finding) => config.review.block_on.includes(finding.severity));
-      await completeCheckRun(
-        octokit,
-        pr,
-        checkRunId,
-        blocking.length > 0 ? 'failure' : 'success',
-        blocking.length > 0 ? m.checkRunTitle.blocked(blocking.length) : m.checkRunTitle.passed,
-        checkRunSummary(blocking, m) || summary,
-        checkActions,
-      );
-    }
+    await finishCheckRun(findings, summary);
   } catch (error) {
     log.error({ err: error }, 'review failed');
     const detail = describeLlmError(error);

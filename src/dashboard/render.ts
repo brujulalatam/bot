@@ -66,6 +66,10 @@ function renderFinding(finding: StoredFinding, state: DashboardState, m: Message
     '',
     sanitizeModelText(finding.explanation),
   ];
+  if (finding.sources && finding.sources.length > 0) {
+    const tools = finding.sources.map((source) => `${codeSpan(source.tool)} ${codeSpan(source.rule)}`).join(', ');
+    parts.push('', `<sub>${m.security.detectedBy}: ${tools}</sub>`);
+  }
   if (finding.status === 'applied' && finding.appliedSha) {
     parts.push('', m.appliedFinding(shortSha(finding.appliedSha)));
   } else if (finding.fix) {
@@ -134,6 +138,36 @@ function renderReviewSection(state: DashboardState, m: Messages): string | null 
   return details(`<b>${m.sections.review}</b> · ${headline.join(' · ')}`, body.join('\n\n'), true);
 }
 
+/** Inline code from tool output: no backticks or line breaks of its own. */
+function codeSpan(text: string): string {
+  return `\`${text.replace(/[`\r\n]/g, ' ').slice(0, 80)}\``;
+}
+
+function renderSecuritySection(state: DashboardState, m: Messages): string | null {
+  const security = state.review?.security;
+  if (!security) return null;
+  // GitHub's own sources are simply off on most repositories: only show them when they answered.
+  const listed = security.tools.filter((tool) => tool.status !== 'skipped' && !(tool.status === 'unavailable' && tool.id.startsWith('github-')));
+  if (listed.length === 0) return null;
+  const ran = security.tools.filter((tool) => tool.status === 'ok').length;
+  const headline = m.security.headline({
+    tools: ran,
+    hits: security.hits,
+    confirmed: security.confirmed,
+    dependencies: security.advisories,
+    packages: security.packages,
+  });
+  const rows = listed.map((tool) => {
+    const results = tool.detail ? `${tool.results} · ${sanitizeModelText(tool.detail)}` : String(tool.results);
+    return `| ${escapeTableCell(tool.name)} | ${m.security.toolStatus[tool.status]} | ${escapeTableCell(results)} |`;
+  });
+  const body = [[`| ${m.security.header.tool} | ${m.security.header.status} | ${m.security.header.results} |`, '|---|---|---|', ...rows].join('\n')];
+  const notChecked = security.hits - security.shown;
+  if (notChecked > 0) body.push(m.security.notChecked(notChecked));
+  if (security.outside > 0) body.push(m.security.outside(security.outside));
+  return details(`<b>${m.sections.security}</b> · ${headline}`, body.join('\n\n'));
+}
+
 function renderChecksSection(state: DashboardState, m: Messages): string | null {
   const checks = state.review?.checks ?? [];
   if (checks.length === 0) return null;
@@ -158,7 +192,7 @@ export function renderDashboardBody(state: DashboardState, options: RenderOption
   if (state.configError) status.push(m.configError(sanitizeModelText(state.configError)));
   if (status.length > 0) blocks.push(status.join('\n\n'));
 
-  for (const section of [renderCiSection(state, options, m), renderReviewSection(state, m), renderChecksSection(state, m)]) {
+  for (const section of [renderCiSection(state, options, m), renderReviewSection(state, m), renderSecuritySection(state, m), renderChecksSection(state, m)]) {
     if (section) blocks.push(section);
   }
   if (!state.reviewingSha) blocks.push(checkbox(actionId({ kind: 'review' }), m.actionReviewAgain));

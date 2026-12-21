@@ -52,6 +52,8 @@ const manifest = {
     actions: 'write',
     statuses: 'read',
     metadata: 'read',
+    // Code scanning alerts (CodeQL and other SARIF uploads) feed the security scan; optional.
+    security_events: 'read',
   },
   default_events: ['pull_request', 'pull_request_review_comment', 'issue_comment', 'workflow_run', 'check_run'],
 };

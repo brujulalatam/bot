@@ -36,6 +36,15 @@ jobs:
         uses: actions/checkout@v5
       - name: Build the image
         run: docker build -t lyzard-bot .
+      - name: Check that every security tool starts as the worker user
+        run: >-
+          docker run --rm --entrypoint sh lyzard-bot -c 'set -e; gitleaks version; trufflehog --version;
+          opengrep --version; osv-scanner --version; zizmor --version; actionlint -version; poutine version;
+          hadolint --version; shellcheck --version; trivy --version; bandit --version; guarddog --help > /dev/null'
+      - name: Test the Opengrep rule pack
+        run: >-
+          docker run --rm --entrypoint sh -v "$PWD/security-rules:/rules:ro" lyzard-bot
+          -c 'cp -r /rules /tmp/rules && opengrep scan --test /tmp/rules'
 
   contract:
     name: Test the PR-state contract

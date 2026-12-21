@@ -1,5 +1,6 @@
 import type { AnchorInfo } from '@/dashboard/render';
 import type { RouteAdjustment, RouteReason } from '@/routing/router';
+import type { ToolStatus } from '@/security/types';
 
 /** An on-chain id (transaction hash, contract address) as code, linked to the explorer when possible. */
 const explorerLink = (id: string, url: string | null | undefined): string => (url ? `[\`${id}\`](${url})` : `\`${id}\``);
@@ -42,7 +43,7 @@ export interface Messages {
   verdict: Record<Verdict, string>;
   ciCategory: Record<CiCategory, string>;
   checkStatus: Record<CheckStatus, string>;
-  sections: { ci: string; review: string; checks: string; tips: string };
+  sections: { ci: string; review: string; security: string; checks: string; tips: string };
   findingsCount: (count: number) => string;
   resolvedCount: (count: number) => string;
   noFindings: string;
@@ -91,6 +92,23 @@ export interface Messages {
     needsWriteAccess: string;
     error: (detail: string) => string;
   };
+  /** The security scan section, and the findings the scan reports by itself. */
+  security: {
+    headline: (info: { tools: number; hits: number; confirmed: number; dependencies: number; packages: number }) => string;
+    toolStatus: Record<ToolStatus, string>;
+    header: { tool: string; status: string; results: string };
+    outside: (count: number) => string;
+    notChecked: (count: number) => string;
+    detectedBy: string;
+    vulnerableTitle: (name: string, version: string, count: number) => string;
+    maliciousTitle: (name: string, version: string) => string;
+    vulnerableIntro: string;
+    fixedIn: (versions: string) => string;
+    upgradeHint: string;
+    knownMalicious: string;
+    suspiciousIntro: (rules: string) => string;
+    suspiciousHint: string;
+  };
   /** Comments from automatic merges (`merge.auto`). */
   autoMerge: {
     merged: (shortSha: string, deletedBranch: string | null) => string;
@@ -131,6 +149,7 @@ const en: Messages = {
   sections: {
     ci: '🧪 CI failure analysis',
     review: '🔍 Code review',
+    security: '🛡️ Security scan',
     checks: '✅ Checks & automations',
     tips: '💡 Tips & options',
   },
@@ -230,6 +249,32 @@ const en: Messages = {
     needsWriteAccess: 'Only collaborators with write access can use this command.',
     error: (detail) => `⚠️ Something went wrong: ${detail}`,
   },
+  security: {
+    headline: ({ tools, hits, confirmed, dependencies, packages }) =>
+      [
+        `${tools} ${tools === 1 ? 'tool' : 'tools'}`,
+        `${hits} ${hits === 1 ? 'result' : 'results'} on the changes`,
+        `${confirmed} confirmed`,
+        ...(dependencies > 0 ? [`${dependencies} vulnerable ${dependencies === 1 ? 'dependency' : 'dependencies'}`] : []),
+        ...(packages > 0 ? [`${packages} suspicious ${packages === 1 ? 'package' : 'packages'}`] : []),
+      ].join(' · '),
+    toolStatus: { ok: '✅ Ran', skipped: '➖ Nothing to scan', unavailable: '⚪ Not available', failed: '⚠️ Failed', timeout: '⏱️ Timed out' },
+    header: { tool: 'Tool', status: 'Status', results: 'Results' },
+    outside: (count) => `${count} more ${count === 1 ? 'result' : 'results'} on code this pull request does not change ${count === 1 ? 'was' : 'were'} left out.`,
+    notChecked: (count) =>
+      `${count} ${count === 1 ? 'result was' : 'results were'} not checked by the review (informational, or on files it did not read).`,
+    detectedBy: 'Detected by',
+    vulnerableTitle: (name, version, count) =>
+      `${name}@${version} has ${count} known ${count === 1 ? 'vulnerability' : 'vulnerabilities'}`,
+    maliciousTitle: (name, version) => `${name}@${version} looks malicious`,
+    vulnerableIntro: 'This pull request adds this dependency, or moves it to a version with published advisories:',
+    fixedIn: (versions) => `fixed in ${versions}`,
+    upgradeHint: 'Move to a fixed version, or explain in the pull request why the vulnerable code cannot be reached.',
+    knownMalicious:
+      'OSV lists this exact version as a known malicious package. Remove it, and rotate the credentials of every machine that installed it.',
+    suspiciousIntro: (rules) => `GuardDog's analysis of the published package rates it as likely malicious (${rules}).`,
+    suspiciousHint: 'Read the package source before installing it, and do not run its install scripts until then.',
+  },
   autoMerge: {
     merged: (sha, branch) =>
       `🦎 Merged automatically: the review of ${sha} holds nothing back and every check passed.` +
@@ -266,6 +311,7 @@ const es: Messages = {
   sections: {
     ci: '🧪 Análisis de fallas de CI',
     review: '🔍 Revisión de código',
+    security: '🛡️ Análisis de seguridad',
     checks: '✅ Chequeos y automatizaciones',
     tips: '💡 Tips y opciones',
   },
@@ -365,6 +411,33 @@ const es: Messages = {
       'Solo colaboradores con permiso de escritura pueden pedirme que suba cambios. Te dejo el cambio acá.',
     needsWriteAccess: 'Solo quienes tienen permiso de escritura en el repo pueden usar este comando.',
     error: (detail) => `⚠️ Algo salió mal: ${detail}`,
+  },
+  security: {
+    headline: ({ tools, hits, confirmed, dependencies, packages }) =>
+      [
+        `${tools} ${tools === 1 ? 'herramienta' : 'herramientas'}`,
+        `${hits} ${hits === 1 ? 'resultado' : 'resultados'} sobre los cambios`,
+        `${confirmed} ${confirmed === 1 ? 'confirmado' : 'confirmados'}`,
+        ...(dependencies > 0 ? [`${dependencies} ${dependencies === 1 ? 'dependencia vulnerable' : 'dependencias vulnerables'}`] : []),
+        ...(packages > 0 ? [`${packages} ${packages === 1 ? 'paquete sospechoso' : 'paquetes sospechosos'}`] : []),
+      ].join(' · '),
+    toolStatus: { ok: '✅ Corrió', skipped: '➖ Nada que analizar', unavailable: '⚪ No disponible', failed: '⚠️ Falló', timeout: '⏱️ Se pasó del tiempo' },
+    header: { tool: 'Herramienta', status: 'Estado', results: 'Resultados' },
+    outside: (count) =>
+      `Se dejaron afuera ${count} ${count === 1 ? 'resultado' : 'resultados'} sobre código que este pull request no cambia.`,
+    notChecked: (count) =>
+      `${count} ${count === 1 ? 'resultado no pasó' : 'resultados no pasaron'} por la revisión (informativos, o en archivos que la revisión no leyó).`,
+    detectedBy: 'Detectado por',
+    vulnerableTitle: (name, version, count) =>
+      `${name}@${version} tiene ${count} ${count === 1 ? 'vulnerabilidad conocida' : 'vulnerabilidades conocidas'}`,
+    maliciousTitle: (name, version) => `${name}@${version} parece malicioso`,
+    vulnerableIntro: 'Este pull request agrega esta dependencia, o la pasa a una versión con avisos publicados:',
+    fixedIn: (versions) => `corregido en ${versions}`,
+    upgradeHint: 'Pasala a una versión corregida, o explicá en el pull request por qué no se puede llegar al código vulnerable.',
+    knownMalicious:
+      'OSV registra esta versión exacta como un paquete malicioso conocido. Sacala, y rotá las credenciales de todas las máquinas que la instalaron.',
+    suspiciousIntro: (rules) => `El análisis de GuardDog del paquete publicado lo marca como probablemente malicioso (${rules}).`,
+    suspiciousHint: 'Leé el código del paquete antes de instalarlo y no corras sus scripts de instalación hasta entonces.',
   },
   autoMerge: {
     merged: (sha, branch) =>

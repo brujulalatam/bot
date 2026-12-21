@@ -1,0 +1,148 @@
+# Lyzard's own Opengrep rules for Python (Apache-2.0). Bandit runs on Python too; these cover what it misses
+# (query building, request data flowing into sinks, archive extraction, JWT options, framework settings).
+rules:
+  - id: lyzard.py.sql-built-from-strings
+    languages: [python]
+    severity: ERROR
+    message: A SQL statement is built with string formatting; pass the values as query parameters.
+    metadata: { cwe: "CWE-89: SQL Injection", owasp: 'A03:2021 - Injection', confidence: MEDIUM, category: security }
+    patterns:
+      - pattern-either:
+          - pattern: $C.$EXEC($ARG, ...)
+          - pattern: |
+              $Q = $ARG
+              ...
+              $C.$EXEC($Q, ...)
+          - pattern: sqlalchemy.text($ARG)
+          - pattern: text($ARG)
+      - metavariable-regex:
+          metavariable: $EXEC
+          regex: ^(execute|executemany|executescript|raw|extra|mogrify|text)$
+      - metavariable-pattern:
+          metavariable: $ARG
+          pattern-either:
+            - pattern: '"..." % $X'
+            - pattern: '"...".format(...)'
+            - pattern: f"..."
+            - pattern: $A + $B
+      - metavariable-regex:
+          metavariable: $ARG
+          regex: (?is)^.*\b(select|insert|update|delete|replace|create|drop|alter|truncate|where|values|order by|group by)\b.*$
+
+  - id: lyzard.py.request-data-to-dangerous-sink
+    languages: [python]
+    severity: ERROR
+    message: Data from the HTTP request reaches a dangerous operation (command, code, file path, outgoing URL or redirect) without validation.
+    metadata: { cwe: 'CWE-20: Improper Input Validation', owasp: 'A03:2021 - Injection', confidence: MEDIUM, category: security }
+    mode: taint
+    pattern-sources:
+      - pattern-either:
+          - pattern: flask.request.$ATTR
+          - pattern: request.args
+          - pattern: request.form
+          - pattern: request.values
+          - pattern: request.json
+          - pattern: request.get_json(...)
+          - pattern: request.headers
+          - pattern: request.cookies
+          - pattern: request.GET
+          - pattern: request.POST
+          - pattern: request.query_params
+          - pattern: request.path_params
+    pattern-sanitizers:
+      - pattern-either:
+          - pattern: int(...)
+          - pattern: float(...)
+          - pattern: os.path.basename(...)
+          - pattern: werkzeug.utils.secure_filename(...)
+          - pattern: secure_filename(...)
+          - pattern: shlex.quote(...)
+    pattern-sinks:
+      - pattern-either:
+          - pattern: os.system(...)
+          - pattern: os.popen(...)
+          - pattern: subprocess.$F(..., shell=True, ...)
+          - pattern: eval(...)
+          - pattern: exec(...)
+          - pattern: open(...)
+          - pattern: send_file(...)
+          - pattern: flask.send_file(...)
+          - pattern: requests.$M(...)
+          - pattern: httpx.$M(...)
+          - pattern: urllib.request.urlopen(...)
+          - pattern: redirect(...)
+          - pattern: flask.redirect(...)
+          - pattern: render_template_string(...)
+          - pattern: flask.render_template_string(...)
+
+  - id: lyzard.py.archive-extraction-without-filter
+    languages: [python]
+    severity: WARNING
+    message: Extracting an archive without a filter lets entries like `../../x` or links write outside the target folder.
+    metadata: { cwe: "CWE-22: Path Traversal", owasp: 'A01:2021 - Broken Access Control', confidence: MEDIUM, category: security }
+    patterns:
+      - pattern-either:
+          - pattern: $T.extractall(...)
+          - pattern: $T.extract(...)
+      - pattern-not: $T.extractall(..., filter=$F, ...)
+      - pattern-not: $T.extract(..., filter=$F, ...)
+      - pattern-either:
+          - pattern-inside: |
+              $T = tarfile.open(...)
+              ...
+          - pattern-inside: |
+              with tarfile.open(...) as $T:
+                ...
+
+  - id: lyzard.py.jwt-signature-not-verified
+    languages: [python]
+    severity: ERROR
+    message: The JWT is decoded without verifying its signature, so anyone can forge its claims.
+    metadata: { cwe: 'CWE-347: Improper Verification of Cryptographic Signature', owasp: 'A02:2021 - Cryptographic Failures', confidence: HIGH, category: security }
+    pattern-either:
+      - pattern: 'jwt.decode(..., options={..., "verify_signature": False, ...}, ...)'
+      - pattern: jwt.decode(..., verify=False, ...)
+      - pattern: 'jwt.decode(..., algorithms=[..., "none", ...], ...)'
+
+  - id: lyzard.py.debug-mode-enabled
+    languages: [python]
+    severity: WARNING
+    message: Debug mode exposes an interactive debugger or detailed errors; it must not reach production.
+    metadata: { cwe: 'CWE-489: Active Debug Code', owasp: 'A05:2021 - Security Misconfiguration', confidence: MEDIUM, category: security }
+    pattern-either:
+      - pattern: $APP.run(..., debug=True, ...)
+      - pattern: DEBUG = True
+
+  - id: lyzard.py.template-autoescape-off
+    languages: [python]
+    severity: WARNING
+    message: HTML is marked safe or autoescaping is off; values reaching it render as raw HTML (XSS).
+    metadata: { cwe: "CWE-79: Cross-site Scripting", owasp: 'A03:2021 - Injection', confidence: LOW, category: security }
+    patterns:
+      - pattern-either:
+          - pattern: jinja2.Environment(..., autoescape=False, ...)
+          - pattern: Environment(..., autoescape=False, ...)
+          - pattern: mark_safe($X)
+          - pattern: Markup($X)
+          - pattern: markupsafe.Markup($X)
+      - pattern-not: mark_safe("...")
+      - pattern-not: Markup("...")
+      - pattern-not: markupsafe.Markup("...")
+
+  - id: lyzard.py.insecure-randomness-for-secrets
+    languages: [python]
+    severity: WARNING
+    message: The random module is predictable; tokens, passwords and codes need the secrets module.
+    metadata: { cwe: 'CWE-338: Use of Cryptographically Weak PRNG', owasp: 'A02:2021 - Cryptographic Failures', confidence: MEDIUM, category: security }
+    patterns:
+      - pattern: $NAME = <... random.$F(...) ...>
+      - metavariable-regex:
+          metavariable: $NAME
+          regex: (?i).*(token|secret|password|passwd|nonce|salt|otp|api_key|apikey|session|csrf|reset|invite).*
+
+  - id: lyzard.py.ssrf-unrestricted-redirects
+    languages: [python]
+    severity: INFO
+    message: The request follows redirects to any host; with a user-supplied URL this reaches internal services (SSRF).
+    metadata: { cwe: 'CWE-918: Server-Side Request Forgery', owasp: 'A10:2021 - SSRF', confidence: LOW, category: security }
+    pattern: requests.$M($URL, ..., allow_redirects=True, ...)

@@ -3,6 +3,7 @@ import { deflateRawSync, inflateRawSync } from 'node:zlib';
 import type { SearchReplaceEdit } from '@/diff/edits';
 import type { CheckStatus, CiCategory, Severity, Verdict } from '@/i18n/messages';
 import type { Usage } from '@/llm/client';
+import type { SecuritySummary } from '@/security/types';
 
 export interface StoredFix {
   original: string;
@@ -25,6 +26,13 @@ export interface StoredFinding {
   inlineCommentId: number | null;
   status: 'open' | 'applied';
   appliedSha: string | null;
+  /** Security tools whose results this finding confirms. */
+  sources?: Array<{ tool: string; rule: string }>;
+  /**
+   * Reported by the security scan itself, not by Claude: a vulnerable or suspicious dependency.
+   * Recomputed on every review, so it is never carried forward or shown to Claude as a previous finding.
+   */
+  scanner?: boolean;
 }
 
 export interface CheckResult {
@@ -51,6 +59,8 @@ export interface ReviewState {
    * again only the files changed since, plus any not in this list. Absent: the next review is full.
    */
   reviewedFiles?: string[];
+  /** The security scan of this review: tools that ran and what they found. */
+  security?: SecuritySummary;
 }
 
 export interface CiGroupState {

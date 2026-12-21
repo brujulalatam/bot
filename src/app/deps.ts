@@ -10,6 +10,7 @@ import type { StateLedger } from '@/ledger/types';
 import type { LlmClient } from '@/llm/client';
 import type { ProjectReportStore } from '@/project/store';
 import type { ModelRouter } from '@/routing/model-router';
+import type { ScanSettings } from '@/security/scan';
 
 export interface AppDeps {
   llm: LlmClient;
@@ -37,6 +38,8 @@ export interface AppDeps {
   stateSecret: string;
   /** Parsed source files by blob SHA, for the code graph (a pure cache on local disk). */
   symbols: SymbolCache;
+  /** How security scanners run; absent or null skips them (LYZARD_SECURITY_SCAN=off, tests). */
+  security?: ScanSettings | null;
 }
 
 export interface PrJobContext {

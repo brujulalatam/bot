@@ -14,6 +14,7 @@ import type { StateLedger } from '@/ledger/types';
 import { LLM_CLIENT, type LlmClient } from '@/llm/client';
 import { LlmModule } from '@/llm/llm.module';
 import { ModelRouter } from '@/routing/model-router';
+import { runTool } from '@/security/process';
 import { WorkerService } from '@/worker/worker.service';
 
 /** Wires the jobs' dependencies (`AppDeps`) and runs the job loop. */
@@ -49,6 +50,14 @@ import { WorkerService } from '@/worker/worker.service';
         mentionNames: [...new Set([github.slug, 'lyzard'])],
         stateSecret: env.stateSecret,
         symbols: new SymbolCache(join(env.LYZARD_DATA_DIR, 'graph')),
+        security:
+          env.LYZARD_SECURITY_SCAN === 'off'
+            ? null
+            : {
+                run: runTool,
+                rulesDir: env.LYZARD_SECURITY_RULES_DIR ?? join(process.cwd(), 'security-rules'),
+                timeoutMs: env.LYZARD_SECURITY_TIMEOUT_SECONDS * 1000,
+              },
       }),
     },
     WorkerService,

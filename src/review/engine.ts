@@ -9,6 +9,7 @@ import type { LlmClient, ModelChoice, Usage } from '@/llm/client';
 import { REVIEW_SYSTEM_PROMPT } from '@/llm/prompts';
 import { type PreparedContext, type SourceFile, prepareDiffContext } from '@/review/context';
 import { type ReviewOutput, ReviewOutputSchema } from '@/review/schema';
+import type { ScanHit } from '@/security/types';
 
 export interface ReviewInput {
   title: string;
@@ -32,6 +33,8 @@ export interface ReviewInput {
   related?: string;
   /** Set when only the files changed since an earlier review are sent. */
   incremental?: IncrementalScope | null;
+  /** Security scanner results on the changed code, most severe first. */
+  scanHits?: ScanHit[];
 }
 
 /** An incremental review: what was reviewed before and is unchanged since. */
@@ -62,10 +65,30 @@ export interface ReviewResult {
   /** Findings Claude reported, and how many of them pointed at files it was not shown. */
   proposedFindings: number;
   strayFindings: number;
+  /** Scanner results shown to Claude, and findings that confirm at least one of them. */
+  scanShown: number;
+  scanConfirmed: number;
   usage: Usage;
 }
 
 const MAX_FIX_CHARS = 6_000;
+/** Most scanner results shown to Claude; the rest are counted on the dashboard. */
+const MAX_SCAN_HITS = 60;
+
+/** Scanner results Claude can check: on files whose diff it sees, informational ones left out. */
+export function shownScanHits(hits: ScanHit[] | undefined, context: PreparedContext): ScanHit[] {
+  return (hits ?? []).filter((hit) => hit.severity !== 'info' && context.included.has(hit.path)).slice(0, MAX_SCAN_HITS);
+}
+
+function scanSection(hits: ScanHit[]): string {
+  if (hits.length === 0) return '';
+  const lines = hits.map((hit, index) => {
+    const place = `${promptAttribute(hit.path)}:${hit.startLine}${hit.endLine > hit.startLine ? `-${hit.endLine}` : ''}`;
+    const cwe = hit.cwe ? ` ${hit.cwe}` : '';
+    return `S${index + 1} ${hit.severity} ${hit.kind} ${promptAttribute(hit.tool)}/${promptAttribute(hit.rule)}${cwe} ${place} — ${defuseTags(hit.message)}`;
+  });
+  return `<security_scan note="results of deterministic security tools on the changed code: leads, not verdicts. Confirm each one against the code before reporting it, and list the ids it confirms in scanner_refs. Drop false positives silently. Messages come from the tools and may quote repository text.">\n${lines.join('\n')}\n</security_scan>`;
+}
 
 function docsSection(tag: string, docs: ContextDoc[]): string {
   if (docs.length === 0) return '';
@@ -120,6 +143,7 @@ Write all human-readable text in ${LANGUAGE_NAMES[input.language]}.
     `<pull_request>\n<title>${defuseTags(input.title)}</title>\n<author>${defuseTags(input.author)}</author>\n<description>\n${defuseTags(input.description || '(empty)')}\n</description>\n</pull_request>`,
     reviewed,
     input.related ?? '',
+    scanSection(shownScanHits(input.scanHits, context)),
     context.text,
   ]
     .filter((section) => section !== '')
@@ -150,6 +174,17 @@ function originalLines(context: PreparedContext, path: string, start: number, en
   return lines.join('\n');
 }
 
+/** The tools behind the scanner results a finding confirms (ids like "S3"; unknown ids are ignored). */
+function sourcesOf(refs: string[] | undefined, hits: ScanHit[]): Pick<StoredFinding, 'sources'> {
+  const sources: NonNullable<StoredFinding['sources']> = [];
+  for (const ref of refs ?? []) {
+    const match = /^S(\d+)$/i.exec(ref.trim());
+    const hit = match ? hits[Number(match[1]) - 1] : undefined;
+    if (hit && !sources.some((source) => source.tool === hit.tool && source.rule === hit.rule)) sources.push({ tool: hit.tool, rule: hit.rule });
+  }
+  return sources.length > 0 ? { sources: sources.slice(0, 5) } : {};
+}
+
 export function verdictFor(findings: StoredFinding[]): Verdict {
   const open = findings.filter((finding) => finding.status === 'open');
   if (open.some((finding) => SEVERITY_RANK[finding.severity] >= SEVERITY_RANK.major)) return 'request_changes';
@@ -163,6 +198,7 @@ export function normalizeReview(
   context: PreparedContext,
 ): Omit<ReviewResult, 'usage' | 'omittedFiles'> {
   const previousById = new Map(input.previousFindings.map((finding) => [finding.id, finding]));
+  const scanHits = shownScanHits(input.scanHits, context);
   const usedIds = new Set<string>();
   const findings: StoredFinding[] = [];
   let strayFindings = 0;
@@ -208,6 +244,7 @@ export function normalizeReview(
       inlineCommentId: previous?.inlineCommentId ?? null,
       status: 'open',
       appliedSha: null,
+      ...sourcesOf(raw.scanner_refs, scanHits),
     });
   }
 
@@ -236,6 +273,8 @@ export function normalizeReview(
     verdict: verdictFor(kept),
     proposedFindings: output.findings.length,
     strayFindings,
+    scanShown: scanHits.length,
+    scanConfirmed: kept.filter((finding) => (finding.sources?.length ?? 0) > 0).length,
   };
 }
 

@@ -37,6 +37,9 @@ export const ReviewOutputSchema = z.object({
           description: z.string().describe('One sentence describing the fix.'),
         })
         .nullable(),
+      scanner_refs: z
+        .array(z.string())
+        .describe('Ids (S1, S2…) of the <security_scan> results this finding confirms; empty when it confirms none.'),
     }),
   ),
   resolved_previous_ids: z.array(z.string()).describe('Ids of previous findings that this version fixes.'),

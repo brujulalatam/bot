@@ -36,6 +36,12 @@ const ServerEnvSchema = LlmEnvSchema.extend({
   LYZARD_CONCURRENCY: z.coerce.number().int().positive().default(3),
   /** Local cache only (the code graph's parsed files); losing it only makes the next review slower. */
   LYZARD_DATA_DIR: z.string().min(1).default('data'),
+  /** `off` skips the security scanners on every repository (they need the binaries of the Docker image). */
+  LYZARD_SECURITY_SCAN: z.enum(['on', 'off']).default('on'),
+  /** Lyzard's Opengrep rule pack; defaults to `security-rules` in the working directory. */
+  LYZARD_SECURITY_RULES_DIR: optionalString,
+  /** Time limit of each security tool run. */
+  LYZARD_SECURITY_TIMEOUT_SECONDS: z.coerce.number().int().min(10).max(1800).default(240),
   /** Touched while the worker is healthy; `npm run healthcheck` reads it. */
   HEARTBEAT_FILE: optionalString,
   GITHUB_APP_ID: requiredString('missing, run `npm run setup`'),
