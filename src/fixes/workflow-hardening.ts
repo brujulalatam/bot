@@ -207,7 +207,10 @@ export async function hardenWorkflow(text: string, wanted: Hardening, resolveTag
         let end = lastRange[1];
         while (end > 0 && /\s/.test(text[end - 1]!)) end -= 1;
         const indent = ' '.repeat(column(text, first[0]));
-        edits.push({ at: lineEnd(text, end), remove: 0, insert: `${eol}${indent}with:${eol}${indent}  persist-credentials: false` });
+        // Insert before the line's "\r\n", not between its "\r" and "\n".
+        let at = lineEnd(text, end);
+        if (text[at - 1] === '\r') at -= 1;
+        edits.push({ at, remove: 0, insert: `${eol}${indent}with:${eol}${indent}  persist-credentials: false` });
         count += 1;
       } else if (isMap(withNode) && !withNode.flow && withNode.items.length > 0) {
         if (withNode.has('persist-credentials')) {
@@ -311,6 +314,8 @@ export function verifyHardening(before: string, after: string): boolean {
 
 /** A unified diff of two texts (`git apply` reads it), or null when they are too big to compare. */
 export function unifiedDiff(path: string, before: string, after: string, context = 2): string | null {
+  // Without a final newline or with CRLF, `git apply` needs exact markers and carriage returns: show no diff.
+  if (!before.endsWith('\n') || !after.endsWith('\n') || before.includes('\r') || after.includes('\r')) return null;
   const a = before.replace(/\n$/, '').split('\n');
   const b = after.replace(/\n$/, '').split('\n');
   if (a.length * b.length > 4_000_000) return null;
