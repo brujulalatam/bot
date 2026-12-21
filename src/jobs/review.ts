@@ -269,6 +269,7 @@ export async function reviewPullRequest(context: PrJobContext, trigger: ReviewTr
 
   try {
     const listed = await listPrFiles(octokit, info.ref);
+    const keepPath = createPathFilter(config);
     const allFiles = await collectSourceFiles(octokit, info, config, listed);
     const scan = await securityScan(context, info, config, listed, allFiles, log);
     const scanned = scan ? scannerFindings(scan, m, config.review.min_severity) : [];
@@ -354,6 +355,9 @@ export async function reviewPullRequest(context: PrJobContext, trigger: ReviewTr
         excerpts: config.review.excerpts,
         related,
         scanHits: scan?.hits ?? [],
+        unreviewedFiles: listed
+          .filter((file) => !keepPath(file.path))
+          .map((file) => ({ path: file.path, status: file.status, ...(plan ? { changedSinceReview: plan.changed.includes(file.path) } : {}) })),
         incremental:
           plan && previousReview
             ? { sinceSha: previousReview.sha, unchanged: plan.unchanged, previousSummary: previousReview.summary, previousChecks: previousReview.checks }

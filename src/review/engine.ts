@@ -37,6 +37,28 @@ export interface ReviewInput {
   incremental?: IncrementalScope | null;
   /** Security scanner results on the changed code, most severe first. */
   scanHits?: ScanHit[];
+  /** Files of the pull request Lyzard does not review (lockfiles, generated, vendored), named only. */
+  unreviewedFiles?: UnreviewedFile[];
+}
+
+export interface UnreviewedFile {
+  path: string;
+  status: string;
+  /** In an incremental review: changed since the previous one. */
+  changedSinceReview?: boolean;
+}
+
+const MAX_UNREVIEWED = 40;
+
+/** Names the files Claude is not shown, so it does not report a lockfile as not updated when it was. */
+function unreviewedSection(files: UnreviewedFile[] | undefined): string {
+  if (!files || files.length === 0) return '';
+  const ordered = [...files].sort((a, b) => Number(b.changedSinceReview === true) - Number(a.changedSinceReview === true));
+  const lines = ordered
+    .slice(0, MAX_UNREVIEWED)
+    .map((file) => `${promptAttribute(file.path)} (${promptAttribute(file.status)}${file.changedSinceReview ? ', changed since the previous review' : ''})`);
+  if (files.length > MAX_UNREVIEWED) lines.push(`… and ${files.length - MAX_UNREVIEWED} more`);
+  return `<unreviewed_files note="also changed in this pull request, not shown and not reviewed: lockfiles, generated or vendored files. Do not report them as missing or not updated.">\n${lines.join('\n')}\n</unreviewed_files>`;
 }
 
 /** An incremental review: what was reviewed before and is unchanged since. */
@@ -149,6 +171,7 @@ Write all human-readable text in ${LANGUAGE_NAMES[input.language]}.
     input.related ?? '',
     scanSection(shownScanHits(input.scanHits, context)),
     context.text,
+    unreviewedSection(input.unreviewedFiles),
   ]
     .filter((section) => section !== '')
     .join('\n\n');

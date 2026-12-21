@@ -72,6 +72,30 @@ describe('planIncremental', () => {
     expect(plan.previous.map((item) => item.id)).toEqual(['2', '3']);
   });
 
+  it('judges again a finding that names a file changed since, with its own file', () => {
+    // Lockfiles are not among the files Lyzard reviews: only the compare says they changed.
+    const files = [source('package.json'), source('src/a.ts'), source('apps/web/package.json')];
+    const plan = planIncremental(
+      files,
+      new Set(['package-lock.json']),
+      review({
+        reviewedFiles: ['package.json', 'package-lock.json', 'src/a.ts', 'apps/web/package.json'],
+        findings: [
+          finding('lock', 'package.json', { title: '`@types/node` changed without regenerating package-lock.json' }),
+          finding('other', 'src/a.ts', { title: 'Unchecked null', explanation: 'See package.json for the version.' }),
+          finding('web', 'apps/web/package.json', { title: 'Lockfile out of date', explanation: 'apps/web/package-lock.json was not updated.' }),
+          finding('done', 'src/a.ts', { title: 'Mentions package-lock.json', status: 'applied' }),
+        ],
+      }),
+    );
+    // package.json goes back to Claude with its finding.
+    expect(plan.files.map((file) => file.path)).toEqual(['package.json']);
+    expect(plan.changed).toEqual(['package-lock.json']);
+    expect(plan.previous.map((item) => item.id)).toEqual(['lock']);
+    // "apps/web/package-lock.json" is another file: the root lockfile changing does not reopen it.
+    expect(plan.carried.map((item) => item.id)).toEqual(['other', 'web', 'done']);
+  });
+
   it('merges check results and the walkthrough', () => {
     const previous = [
       { name: 'Docs', status: 'fail' as const, details: 'README missing' },
@@ -251,6 +275,35 @@ describe('incremental review job', () => {
     expect(after.findings).toHaveLength(1);
     expect(after.note).toContain('No file of this pull request changed since the review of ccccccc');
     expect(env.gh.sent('PATCH', '/check-runs/7').at(-1)!.body).toMatchObject({ conclusion: 'failure' });
+  });
+
+  it('judges a finding again when a file it names changed, even one Claude does not read', async () => {
+    // A fresh pull request whose finding is about its lockfile, which Lyzard regenerates later.
+    env = setup();
+    env.gh
+      .override('GET /repos/acme/app/pulls/1/files', () => [
+        { filename: 'src/user.ts', status: 'modified', additions: 2, deletions: 1, patch: PATCH },
+        { filename: 'package-lock.json', status: 'modified', additions: 8, deletions: 8, patch: '@@ -1 +1 @@\n-a\n+b' },
+      ])
+      .override('GET /repos/acme/app/compare/:basehead', () => compare);
+    const lockFinding = { ...REVIEW_OUTPUT.findings[0]!, title: 'Version changed without regenerating package-lock.json' };
+    llm = fakeLlm({ review: { ...REVIEW_OUTPUT, findings: [lockFinding] } });
+    context = { octokit: env.gh.octokit(), pr: { owner: 'acme', repo: 'app', number: 1 }, deps: testDeps(llm) };
+    await reviewPullRequest(context, 'auto');
+    expect(llm.calls[0]!.prompt).toContain('\npackage-lock.json (modified)\n</unreviewed_files>');
+    env.pr.head.sha = NEW_COMMIT;
+
+    compare = { status: 'ahead', files: [{ filename: 'package-lock.json' }] };
+    await reviewPullRequest(context, 'auto');
+
+    expect(llm.calls).toHaveLength(2);
+    const prompt = llm.calls[1]!.prompt;
+    expect(prompt).toContain('<diff path="src/user.ts"');
+    expect(prompt).toContain('Version changed without regenerating package-lock.json');
+    // Claude is told the lockfile changed, though it does not read it.
+    expect(prompt).toContain('<unreviewed_files');
+    expect(prompt).toContain('\npackage-lock.json (modified, changed since the previous review)\n</unreviewed_files>');
+    expect(prompt).not.toContain('<diff path="package-lock.json"');
   });
 
   it('reviews everything again after a force-push or on request', async () => {
