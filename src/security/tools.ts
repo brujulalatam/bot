@@ -127,7 +127,7 @@ const TERRAFORM_JSON = /\.(tf|tofu)\.json$/i;
 const HCL_SOURCE = /(\bsource\s*=\s*)"((?:[^"\\\n]|\\.)*)"/g;
 const JSON_SOURCE = /("source"\s*:\s*)"((?:[^"\\\n]|\\.)*)"/g;
 /** Every `source =` assignment, to check what follows it. */
-const HCL_ASSIGNMENT = /\bsource\s*=(?!=)\s*/g;
+const HCL_ASSIGNMENT = /\bsource\s*(?:=(?!=)\s*|(?=\/\*))/g;
 /**
  * The whole right-hand side of a checked assignment: one string literal, then only a comment, or a
  * comma and the next key of a one-line object (the value is still that one literal), up to the end of
