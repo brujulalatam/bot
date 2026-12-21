@@ -122,6 +122,12 @@ export async function runFixJob(octokit: Octokit, deps: AppDeps, installationId:
     const openedBefore = earlier.data[0];
     if (openedBefore) {
       for (const outcome of fix.outcomes) outcomes.set(outcome.findingId, outcome);
+      if (openedBefore.state === 'open') {
+        const { data: earlierInfo } = await octokit.rest.repos.get(repo);
+        const earlierContext = await loadRepoContext(octokit, repo, earlierInfo.default_branch);
+        await octokit.rest.issues.addLabels({ ...repo, issue_number: openedBefore.number, labels: [earlierContext.config.merge.hold_label] });
+        await deps.jobs.enqueue(reviewJob(installationId, { ...repo, number: openedBefore.number }));
+      }
       await finish({ status: 'done', pull: { number: openedBefore.number, url: openedBefore.html_url, branch: fixBranchName(fix) } });
       return;
     }
