@@ -233,8 +233,10 @@ every key. Lyzard never reads its configuration from the pull request itself.
   escaped Markdown under a strict Content Security Policy.
 - Report fixes need write access to the repository, always go to a new branch and a pull request that is
   held from auto-merge, never touch files CI or the build runs on their own (`.github/` and other CI
-  configuration, Dockerfiles, compose files, Makefiles, git hooks, package manager settings, lockfiles,
-  `package.json` scripts: the fix branch's checks run with the repository's secrets), never edit a file
+  configuration, Dockerfiles, compose files, task runners, git hooks and submodules, package manager
+  settings, build files and manifests of every ecosystem, lockfiles, and anything in `package.json` but
+  the registry version of a dependency it already lists: the fix branch's checks run with the
+  repository's secrets), never edit a file
   Lyzard did not read or replace one that exists, and drop any change that looks like a credential. The
   pull request says the checks ran on code Lyzard wrote, so it is reviewed like an outside contribution.
 

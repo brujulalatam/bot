@@ -31,7 +31,8 @@ README.md for features and setup.
   backend).
 - `src/fix/` — report fixes: the fix type and store (`store.ts`; fixes live in the backend) and the engine
   (`engine.ts`: parts by finding file plus the files they depend on, prompt, and per-finding edit checks: safe
-  paths, nothing CI or the build runs on its own (`.github/`, Dockerfiles, lockfiles, package scripts…), only files the request showed, edits that apply in order, no credentials).
+  paths, nothing CI or the build runs on its own (`.github/`, Dockerfiles, build manifests, lockfiles; package.json only
+  for registry version bumps), only files the request showed, edits that apply in order, no credentials).
 - `src/dashboard/` — the single dashboard comment: render, signed state, checkbox actions, store (records on the
   ledger, writes the comment, then sends a `PullStatus` summary to the backend).
 - `src/github/` — thin Octokit helpers (files, commits via the Git Data API, checks, threads) and `github-app.ts`

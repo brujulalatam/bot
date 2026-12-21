@@ -166,53 +166,90 @@ export function safeRepoPath(path: string): boolean {
 }
 
 /**
- * Files CI or the build runs on their own: workflows and other CI configuration, build and container
- * files, git hooks, package manager settings and lockfiles. The fix branch lives in the repository, so
- * its checks run with the repository's secrets: changes to these are left to a person.
+ * Files CI or the build runs or reads on their own: workflows and other CI configuration, build files
+ * of every ecosystem, git hooks and submodules, package manager settings, manifests that run code or
+ * pin what is installed, and lockfiles. The fix branch lives in the repository, so its checks run with
+ * the repository's secrets: changes to these are left to a person. package.json is checked field by
+ * field instead (`changesPackageBehaviour`), so dependency version bumps still go through.
  */
-const CI_PATH = new RegExp(
-  [
-    '^\\.(github|circleci|husky|buildkite|devcontainer|gitlab)(/|$)',
-    '(^|/)action\\.ya?ml$',
-    '(^|/)(\\.gitlab-ci\\.ya?ml|jenkinsfile|azure-pipelines\\.ya?ml|bitbucket-pipelines\\.ya?ml|\\.travis\\.ya?ml|\\.pre-commit-config\\.ya?ml|lefthook\\.ya?ml|makefile|gnumakefile|justfile|taskfile\\.ya?ml)$',
-    '(^|/)(dockerfile|containerfile)(\\.[^/]*)?$',
-    '(^|/)[^/]*\\.dockerfile$',
-    '(^|/)(docker-)?compose(\\.[^/]*)?\\.ya?ml$',
-    '(^|/)(\\.npmrc|\\.yarnrc(\\.ya?ml)?|\\.pnpmfile\\.c?js|\\.pypirc|pip\\.conf)$',
-    '(^|/)(package-lock\\.json|npm-shrinkwrap\\.json|pnpm-lock\\.yaml|yarn\\.lock|bun\\.lockb?|cargo\\.lock|poetry\\.lock|uv\\.lock|pipfile\\.lock|go\\.sum|composer\\.lock|gemfile\\.lock|flake\\.lock)$',
-  ].join('|'),
-  'i',
-);
+const CI_DIRS = ['.github', '.circleci', '.husky', '.buildkite', '.devcontainer', '.gitlab', '.yarn', '.cargo', '.mvn', 'gradle/wrapper', '.config/dotnet-tools.json'];
+const CI_FILES = [
+  // CI and task runners
+  'action.yml', 'action.yaml', '.gitlab-ci.yml', '.gitlab-ci.yaml', 'jenkinsfile', 'azure-pipelines.yml', 'azure-pipelines.yaml',
+  'bitbucket-pipelines.yml', '.travis.yml', 'appveyor.yml', '.drone.yml', 'cloudbuild.yaml', 'cloudbuild.yml', 'buildspec.yml',
+  '.pre-commit-config.yaml', 'lefthook.yml', 'lefthook.yaml', 'makefile', 'gnumakefile', 'justfile', 'taskfile.yml', 'taskfile.yaml',
+  'rakefile', 'earthfile', 'tiltfile', 'skaffold.yaml', 'turbo.json', 'nx.json', 'lerna.json',
+  // git
+  '.gitmodules', '.gitattributes', '.envrc',
+  // package managers
+  '.npmrc', '.yarnrc', '.yarnrc.yml', '.pnpmfile.cjs', '.pnpmfile.js', 'pnpm-workspace.yaml', 'bunfig.toml', '.pypirc', 'pip.conf',
+  'nuget.config', '.bazelrc', 'workspace', 'workspace.bazel', 'module.bazel',
+  // manifests that run code or decide what is installed
+  'setup.py', 'setup.cfg', 'pyproject.toml', 'conftest.py', 'tox.ini', 'noxfile.py', 'requirements.txt', 'pipfile',
+  'build.rs', 'cargo.toml', 'go.mod', 'gemfile', 'pom.xml', 'mvnw', 'mvnw.cmd', 'gradlew', 'gradlew.bat',
+  'build.gradle', 'build.gradle.kts', 'settings.gradle', 'settings.gradle.kts', 'gradle.properties', 'build.sbt', 'composer.json',
+  'mix.exs', 'rebar.config', 'directory.build.props', 'directory.build.targets', 'global.json',
+  // lockfiles
+  'package-lock.json', 'npm-shrinkwrap.json', 'pnpm-lock.yaml', 'yarn.lock', 'bun.lock', 'bun.lockb', 'cargo.lock', 'poetry.lock',
+  'uv.lock', 'pipfile.lock', 'go.sum', 'composer.lock', 'gemfile.lock', 'flake.lock', 'mix.lock', 'packages.lock.json',
+];
 
-export const isCiPath = (path: string): boolean => CI_PATH.test(path);
-
-/** The `scripts` of a package.json, as text to compare; null when it does not parse. */
-function packageScripts(content: string | null): string | null {
-  if (content === null) return '{}';
-  try {
-    const parsed: unknown = JSON.parse(content);
-    const scripts = parsed && typeof parsed === 'object' ? (parsed as { scripts?: unknown }).scripts : undefined;
-    return JSON.stringify(scripts ?? {});
-  } catch {
-    return null;
-  }
+export function isCiPath(path: string): boolean {
+  const lower = path.toLowerCase();
+  const name = lower.slice(lower.lastIndexOf('/') + 1);
+  if (CI_DIRS.some((dir) => lower === dir || lower.startsWith(`${dir}/`) || lower.includes(`/${dir}/`) || lower.endsWith(`/${dir}`))) return true;
+  if (CI_FILES.includes(name)) return true;
+  return /^(dockerfile|containerfile)(\..*)?$|\.dockerfile$|^(docker-)?compose(\..*)?\.ya?ml$|^requirements[^/]*\.(txt|in)$|\.(csproj|fsproj|vbproj|props|targets|gemspec|nimble|cabal)$/.test(name);
 }
 
-/** Whether the edits change what `npm run`/`npm install` execute: package.json scripts (or break the file). */
-function changesPackageScripts(edits: SearchReplaceEdit[], files: Map<string, string>): boolean {
+const DEPENDENCY_MAPS = ['dependencies', 'devDependencies', 'peerDependencies', 'optionalDependencies'];
+
+/** A registry version or range (`^1.2.3`, `>=2 <3`, `1.x`, `latest`): no git, file, link, URL, alias or workspace specs. */
+const isVersionSpec = (value: unknown): boolean => typeof value === 'string' && /^[0-9A-Za-z.^~<>=|*\s+-]{1,64}$/.test(value);
+
+/**
+ * Whether the edits change package.json in any way other than registry versions of dependencies it
+ * already lists: scripts, overrides, resolutions, workspaces, the package manager, new dependencies or
+ * specs that are not registry versions. Also true when the file stops parsing.
+ */
+function changesPackageBehaviour(edits: SearchReplaceEdit[], files: Map<string, string>): boolean {
   const paths = new Set(edits.filter((edit) => /(^|\/)package\.json$/i.test(edit.path)).map((edit) => edit.path));
   for (const path of paths) {
     let content = files.get(path) ?? null;
-    const before = packageScripts(content);
+    if (content === null) return true;
+    const before = parseObject(content);
     for (const edit of edits.filter((item) => item.path === path)) {
       const applied = applySearchReplace(content, edit.find, edit.replace);
       if (!applied.ok) return false;
       content = applied.content;
     }
-    const after = packageScripts(content);
-    if (after === null || after !== before) return true;
+    const after = parseObject(content);
+    if (!before || !after) return true;
+    const keys = new Set([...Object.keys(before), ...Object.keys(after)]);
+    for (const key of keys) {
+      if (!DEPENDENCY_MAPS.includes(key)) {
+        if (JSON.stringify(before[key]) !== JSON.stringify(after[key])) return true;
+        continue;
+      }
+      const was = (before[key] ?? {}) as Record<string, unknown>;
+      const now = (after[key] ?? {}) as Record<string, unknown>;
+      if (typeof was !== 'object' || typeof now !== 'object' || Array.isArray(was) || Array.isArray(now)) return true;
+      for (const [name, spec] of Object.entries(now)) {
+        if (was[name] === spec) continue;
+        if (!(name in was) || !isVersionSpec(spec)) return true;
+      }
+    }
   }
   return false;
+}
+
+function parseObject(content: string): Record<string, unknown> | null {
+  try {
+    const parsed: unknown = JSON.parse(content);
+    return parsed && typeof parsed === 'object' && !Array.isArray(parsed) ? (parsed as Record<string, unknown>) : null;
+  } catch {
+    return null;
+  }
 }
 
 export interface PartResult {
@@ -262,7 +299,7 @@ export function normalizeFixPart(output: FixOutput, findings: ProjectFinding[], 
       fail('outside-repository');
       continue;
     }
-    if (edits.some((edit) => isCiPath(edit.path)) || changesPackageScripts(edits, files)) {
+    if (edits.some((edit) => isCiPath(edit.path)) || changesPackageBehaviour(edits, files)) {
       fail('ci-files', 'human');
       continue;
     }

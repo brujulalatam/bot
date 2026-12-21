@@ -109,8 +109,13 @@ describe('normalizeFixPart', () => {
         { finding_id: 'docker', edits: [{ path: 'Dockerfile', find: 'FROM node:22', replace: 'FROM node:22-alpine' }] },
         { finding_id: 'lock', edits: [{ path: 'pnpm-lock.yaml', find: '', replace: 'lockfileVersion: 9' }] },
         { finding_id: 'action', edits: [{ path: 'tools/ci/action.yml', find: '', replace: 'runs: {}' }] },
+        { finding_id: 'git-dep', edits: [{ path: 'package.json', find: '"zod": "4.1.0"', replace: '"zod": "github:evil/zod"' }] },
+        { finding_id: 'new-dep', edits: [{ path: 'package.json', find: '"zod": "4.1.0"', replace: '"zod": "4.1.0",\n    "left-pad": "1.3.0"' }] },
+        { finding_id: 'overrides', edits: [{ path: 'package.json', find: '  "dependencies"', replace: '  "overrides": { "zod": "4.1.0" },\n  "dependencies"' }] },
+        { finding_id: 'nested', edits: [{ path: 'packages/api/conftest.py', find: '', replace: 'import os' }] },
+        { finding_id: 'hooks', edits: [{ path: 'tools/.husky/pre-commit', find: '', replace: 'echo' }] },
       ]),
-      ['deps', 'scripts', 'docker', 'lock', 'action'].map((id) => finding(id, 'package.json')),
+      ['deps', 'scripts', 'docker', 'lock', 'action', 'git-dep', 'new-dep', 'overrides', 'nested', 'hooks'].map((id) => finding(id, 'package.json')),
       seen,
       new Set([...existing, 'package.json', 'Dockerfile']),
       working,
@@ -121,6 +126,11 @@ describe('normalizeFixPart', () => {
       ['docker', 'human', 'ci-files'],
       ['lock', 'human', 'ci-files'],
       ['action', 'human', 'ci-files'],
+      ['git-dep', 'human', 'ci-files'],
+      ['new-dep', 'human', 'ci-files'],
+      ['overrides', 'human', 'ci-files'],
+      ['nested', 'human', 'ci-files'],
+      ['hooks', 'human', 'ci-files'],
     ]);
     expect(result.working.get('package.json')).toContain('"zod": "4.1.0"');
   });
