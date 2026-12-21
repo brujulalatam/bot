@@ -218,7 +218,7 @@ export class StellarStateLedger implements StateLedger {
     prepared.sign(this.writer);
     // The hash is known before sending: if the answer to the send is lost, the network may still have
     // accepted it, so `record` follows this hash (and resends only once it expired) instead of building another.
-    const hash = prepared.hash().toString('hex');
+    const hash = Buffer.from(prepared.hash()).toString('hex');
     let sent;
     try {
       sent = await this.server.sendTransaction(prepared);
