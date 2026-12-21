@@ -128,8 +128,8 @@ const HCL_SOURCE = /(\bsource\s*=\s*)"((?:[^"\\\n]|\\.)*)"/g;
 const JSON_SOURCE = /("source"\s*:\s*)"((?:[^"\\\n]|\\.)*)"/g;
 /** Every `source =` assignment, to check what follows it. */
 const HCL_ASSIGNMENT = /\bsource\s*=(?!=)\s*/g;
-/** A string literal that names a local path. */
-const LOCAL_LITERAL = /"\.{1,2}[\\/]/y;
+/** A string literal that names a local path and is the whole expression (then only a line end, `,`, `}` or a line comment). */
+const LOCAL_LITERAL = /"\.{1,2}[\\/](?:[^"\\\n]|\\.)*"[ \t]*(?=[\r\n,}#]|\/\/|$)/y;
 const isLocal = (value: string): boolean => /^\.{1,2}[\\/]/.test(value);
 /** Where remote module sources point in Trivy's copy: a local folder that does not exist. */
 const NO_MODULE = './lyzard-remote-module';
