@@ -120,7 +120,8 @@ export class BackendClient {
   }
 
   async enqueue(job: EnqueueRequest & { dedupeKey?: string }): Promise<EnqueueResult> {
-    return (await this.request<EnqueueResult>('POST', '/v1/bot/jobs', { body: job })).data;
+    // Without a dedupe key a retried POST the backend already applied would queue the job twice.
+    return (await this.request<EnqueueResult>('POST', '/v1/bot/jobs', { body: job, retry: job.dedupeKey !== undefined })).data;
   }
 
   // Project reports.
@@ -165,13 +166,15 @@ export class BackendClient {
   }
 
   async addSpend(usd: number): Promise<DailySpend> {
-    return (await this.request<DailySpend>('POST', '/v1/bot/spend', { body: { usd } })).data;
+    // Not idempotent: a retry after a lost answer would count the spend twice.
+    return (await this.request<DailySpend>('POST', '/v1/bot/spend', { body: { usd }, retry: false })).data;
   }
 
   // Throttles.
 
   async claimThrottle(key: string, intervalMs: number): Promise<boolean> {
-    return (await this.request<{ claimed: boolean }>('POST', '/v1/bot/throttles/claim', { body: { key, intervalMs } })).data.claimed;
+    // Not idempotent: a retry after a lost answer would find its own claim and report it as taken.
+    return (await this.request<{ claimed: boolean }>('POST', '/v1/bot/throttles/claim', { body: { key, intervalMs }, retry: false })).data.claimed;
   }
 
   async releaseThrottle(key: string): Promise<void> {

@@ -62,6 +62,16 @@ describe('BackendClient', () => {
     expect(refused.sent).toHaveLength(1);
   });
 
+  it('does not retry writes the backend may have applied before the answer was lost', async () => {
+    const spend = fakeFetch([new TypeError('fetch failed')]);
+    await expect(client(spend.fetchImpl).addSpend(1)).rejects.toThrow('fetch failed');
+    expect(spend.sent).toHaveLength(1);
+
+    const claim = fakeFetch([new TypeError('fetch failed')]);
+    await expect(client(claim.fetchImpl).claimThrottle('sweep', 1000)).rejects.toThrow('fetch failed');
+    expect(claim.sent).toHaveLength(1);
+  });
+
   it('returns null for a report the backend does not have', async () => {
     const { fetchImpl } = fakeFetch([{ status: 404, body: { error: 'not-found' } }]);
     expect(await client(fetchImpl).getReport('nope')).toBeNull();
