@@ -53,7 +53,8 @@ const MAX_UNREVIEWED = 40;
 /** Names the files Claude is not shown, so it does not report a lockfile as not updated when it was. */
 function unreviewedSection(files: UnreviewedFile[] | undefined): string {
   if (!files || files.length === 0) return '';
-  const lines = files
+  const ordered = [...files].sort((a, b) => Number(b.changedSinceReview === true) - Number(a.changedSinceReview === true));
+  const lines = ordered
     .slice(0, MAX_UNREVIEWED)
     .map((file) => `${promptAttribute(file.path)} (${promptAttribute(file.status)}${file.changedSinceReview ? ', changed since the previous review' : ''})`);
   if (files.length > MAX_UNREVIEWED) lines.push(`… and ${files.length - MAX_UNREVIEWED} more`);
