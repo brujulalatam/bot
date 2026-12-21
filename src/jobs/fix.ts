@@ -465,7 +465,7 @@ export async function runFixJob(octokit: Octokit, deps: AppDeps, installationId:
         if (!(error instanceof CommitError)) throw error;
         log.warn({ err: error, finding: finding.id }, 'could not commit a fix');
         // An applied change to a workflow, refused for the missing permission: a person applies it.
-        if (error instanceof WorkflowPermissionError && diff) record({ findingId: finding.id, status: 'human', note: '', problem: 'workflows-permission', detail: noteDiff(diff, NOTE_LIMIT - m.fixProblem['workflows-permission'].length - 2) });
+        if (error instanceof WorkflowPermissionError && diff) record({ findingId: finding.id, status: 'human', note: '', problem: 'workflows-permission', detail: noteDiff(diff, NOTE_LIMIT - m.fixProblem['workflows-permission'].length - 2), change: { diff, edits } });
         else record({ findingId: finding.id, status: 'failed', note: '', problem: 'commit-failed' });
       }
     }
