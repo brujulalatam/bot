@@ -335,7 +335,11 @@ async function applyOption(
       finding.status = 'applied';
       finding.appliedSha = pushed;
     }
-    await show();
+    try {
+      await show();
+    } catch (error) {
+      context.deps.logger.error({ err: error, finding: finding.id }, 'could not record the outcome of the picked option');
+    }
   }
 }
 
