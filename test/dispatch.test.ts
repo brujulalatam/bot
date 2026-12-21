@@ -51,6 +51,10 @@ describe('dispatchJob', () => {
         { number: 3, head: { sha: 'f'.repeat(40) } },
         { number: 4, head: { sha: 'e'.repeat(40) } },
       ])
+      .on('GET /repos/acme/app/commits/:sha/pulls', () => [
+        { number: 3, state: 'open', head: { sha: 'f'.repeat(40) } },
+        { number: 2, state: 'closed', head: { sha: 'f'.repeat(40) } },
+      ])
       .on('GET /repos/acme/app/contents/.lyzard.yml', () => ({
         type: 'file',
         encoding: 'base64',
@@ -100,6 +104,18 @@ describe('dispatchJob', () => {
     );
     expect(queued()).toEqual(['pr.ci acme/app#3 ci']);
     expect(deps.jobs.jobs[0]).toMatchObject({ delayMs: 30_000, debounce: true });
+  });
+
+  it('does not look up pull requests for a workflow on the default branch', async () => {
+    await dispatchJob(
+      event('workflow_run', {
+        action: 'completed',
+        workflow_run: { conclusion: 'failure', head_sha: 'f'.repeat(40), head_branch: 'main', head_repository: { full_name: 'acme/app' }, pull_requests: [] },
+      }),
+      github,
+      deps,
+    );
+    expect(queued()).toEqual([]);
   });
 
   it('runs ticked checkboxes only for collaborators with write access', async () => {
