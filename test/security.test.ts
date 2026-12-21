@@ -379,6 +379,20 @@ describe('iacCopy', () => {
     expect(iacCopy('main.tf.json', '{"module": ')).toEqual({ ok: false, line: 1 });
   });
 
+  it('accepts only a whole local literal that stays inside the repository', () => {
+    // An expression that starts with a local literal but evaluates to something else.
+    expect(iacCopy('main.tf', 'module "m" {\n  source = "./a" != "" ? var.remote : "./b"\n}\n')).toEqual({ ok: false, line: 2 });
+    // Interpolation in a local-looking path: rewritten, nothing left to resolve.
+    expect(copyOf('main.tf', 'module "m" {\n  source = "./${var.remote}"\n}\n')).toBe('module "m" {\n  source = "./lyzard-remote-module"\n}\n');
+    // A path out of the repository could reach files Lyzard did not rewrite: it is rewritten too.
+    expect(copyOf('envs/prod/main.tf', 'module "m" { source = "../../../head/modules/x" }')).toBe('module "m" { source = "./lyzard-remote-module" }');
+    expect(copyOf('envs/prod/main.tf', 'module "m" { source = "./\\u002e\\u002e/\\u002e\\u002e/x" }')).toBe('module "m" { source = "./lyzard-remote-module" }');
+    // Paths inside the repository, comments and map keys stay as they are.
+    expect(copyOf('envs/prod/main.tf', 'module "vpc" {\n  source = "../../modules/vpc" # shared\n}\n')).toContain('"../../modules/vpc"');
+    expect(copyOf('main.tf', 'locals {\n  m = { source = "./x", other = 1 }\n}\n')).toContain('source = "./x",');
+    expect(iacCopy('main.tf.json', '{"module": {"m": {"source": "../../outside"}}}')).toEqual({ ok: true, text: '{"module": {"m": {"source": "./lyzard-remote-module"}}}' });
+  });
+
   it('handles Terraform JSON and leaves other files alone', () => {
     const json = '{"module": {"m": {"source": "evil.example/acme/module/aws"}}}';
     expect(copyOf('main.tf.json', json)).toBe('{"module": {"m": {"source": "./lyzard-remote-module"}}}');

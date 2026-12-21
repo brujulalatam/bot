@@ -1,5 +1,5 @@
 import { mkdir, readFile, writeFile } from 'node:fs/promises';
-import { join } from 'node:path';
+import { join, posix } from 'node:path';
 import picomatch from 'picomatch';
 import { LineCounter, parseAllDocuments, visit } from 'yaml';
 import { type ToolRunner, offlineEnv } from '@/security/process';
@@ -128,9 +128,24 @@ const HCL_SOURCE = /(\bsource\s*=\s*)"((?:[^"\\\n]|\\.)*)"/g;
 const JSON_SOURCE = /("source"\s*:\s*)"((?:[^"\\\n]|\\.)*)"/g;
 /** Every `source =` assignment, to check what follows it. */
 const HCL_ASSIGNMENT = /\bsource\s*=(?!=)\s*/g;
-/** A string literal that names a local path and is the whole expression (then only a line end, `,`, `}` or a line comment). */
-const LOCAL_LITERAL = /"\.{1,2}[\\/](?:[^"\\\n]|\\.)*"[ \t]*(?=[\r\n,}#]|\/\/|$)/y;
-const isLocal = (value: string): boolean => /^\.{1,2}[\\/]/.test(value);
+/**
+ * The whole right-hand side of a checked assignment: one string literal, then only a comment, or a
+ * comma and the next key of a one-line object (the value is still that one literal), up to the end of
+ * the line or the block. No escapes, interpolation or directives inside, so what Lyzard reads is what
+ * Trivy evaluates.
+ */
+const WHOLE_LITERAL = /"([^"\\\n$%]*)"[ \t]*(?:(?:,|#|\/\/)[^\n]*)?(?=\r?\n|\}|$)/y;
+const isLocal = (value: string): boolean => /^\.{1,2}\//.test(value);
+
+/**
+ * Whether a module source in `path` is a local folder inside the repository. A path that climbs out
+ * (`../../head/…`) could reach files Lyzard did not rewrite, so it does not count as local.
+ */
+function staysInside(path: string, value: string): boolean {
+  if (!isLocal(value) || /[\\$%]/.test(value)) return false;
+  const resolved = posix.normalize(posix.join(posix.dirname(path), value));
+  return resolved !== '..' && !resolved.startsWith('../') && !resolved.startsWith('/');
+}
 /** Where remote module sources point in Trivy's copy: a local folder that does not exist. */
 const NO_MODULE = './lyzard-remote-module';
 
@@ -138,12 +153,12 @@ export type IacCopy = { ok: true; text: string } | { ok: false; line: number };
 
 const lineAt = (text: string, offset: number): number => text.slice(0, offset).split('\n').length;
 
-/** Whether a decoded Terraform JSON value holds a `source` that is not a local path. */
-function remoteJsonSource(value: unknown): boolean {
-  if (Array.isArray(value)) return value.some(remoteJsonSource);
+/** Whether a decoded Terraform JSON value holds a `source` that is not a local folder of the repository. */
+function remoteJsonSource(path: string, value: unknown): boolean {
+  if (Array.isArray(value)) return value.some((item) => remoteJsonSource(path, item));
   if (value === null || typeof value !== 'object') return false;
   return Object.entries(value).some(
-    ([key, item]) => (key === 'source' && (typeof item !== 'string' || !isLocal(item))) || remoteJsonSource(item),
+    ([key, item]) => (key === 'source' && (typeof item !== 'string' || !staysInside(path, item))) || remoteJsonSource(path, item),
   );
 }
 
@@ -151,28 +166,30 @@ function remoteJsonSource(value: unknown): boolean {
  * The copy of an infrastructure file Trivy reads. Trivy resolves the remote Terraform modules a file
  * names (the registry protocol reaches whatever host it names, a variable's default included) and no
  * option of `trivy config` turns that off. So every `source` string that is not a local path points at
- * a folder that does not exist, and the copy fails closed: a file where any `source` is still not a
- * local string literal afterwards (a variable, an expression, an escaped JSON key) is not given to
- * Trivy at all. Only line contents change, never line numbers.
+ * a folder that does not exist, and the copy fails closed: a file is not given to Trivy at all when
+ * any `source` afterwards is more than one plain string literal (a variable, a conditional, an
+ * interpolation, an escape, an escaped JSON key) or names a folder outside the repository, which could
+ * reach files Lyzard did not rewrite. Only line contents change, never line numbers.
  */
 export function iacCopy(path: string, text: string): IacCopy {
   if (TERRAFORM_JSON.test(path)) {
     // JSON can spell a key with escapes ("sour\u0063e") and repeat it; neither is worth the risk.
     const escape = text.indexOf('\\u');
     if (escape >= 0) return { ok: false, line: lineAt(text, escape) };
-    const copy = text.replace(JSON_SOURCE, (match: string, prefix: string, value: string) => (isLocal(value) ? match : `${prefix}"${NO_MODULE}"`));
+    const copy = text.replace(JSON_SOURCE, (match: string, prefix: string, value: string) => (staysInside(path, value) ? match : `${prefix}"${NO_MODULE}"`));
     try {
-      if (remoteJsonSource(JSON.parse(copy))) return { ok: false, line: 1 };
+      if (remoteJsonSource(path, JSON.parse(copy))) return { ok: false, line: 1 };
     } catch {
       return { ok: false, line: 1 };
     }
     return { ok: true, text: copy };
   }
   if (TERRAFORM_HCL.test(path)) {
-    const copy = text.replace(HCL_SOURCE, (match: string, prefix: string, value: string) => (isLocal(value) ? match : `${prefix}"${NO_MODULE}"`));
+    const copy = text.replace(HCL_SOURCE, (match: string, prefix: string, value: string) => (staysInside(path, value) ? match : `${prefix}"${NO_MODULE}"`));
     for (const assignment of copy.matchAll(HCL_ASSIGNMENT)) {
-      LOCAL_LITERAL.lastIndex = assignment.index + assignment[0].length;
-      if (!LOCAL_LITERAL.test(copy)) return { ok: false, line: lineAt(copy, assignment.index) };
+      WHOLE_LITERAL.lastIndex = assignment.index + assignment[0].length;
+      const literal = WHOLE_LITERAL.exec(copy);
+      if (!literal || !staysInside(path, literal[1]!)) return { ok: false, line: lineAt(copy, assignment.index) };
     }
     return { ok: true, text: copy };
   }
