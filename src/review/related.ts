@@ -105,7 +105,7 @@ export function definitionRelevance(name: string, text: string, changedText: str
   const accessed = new Set([...changedText.matchAll(/\.([A-Za-z_$][\w$]*)/g)].map((match) => match[1]!));
   let members = 0;
   for (const member of accessed) {
-    if (new RegExp(`(^|[^\\w$.])${escapeRegExp(member)}\\s*[?(:<]`, 'm').test(text)) members += 1;
+    if (text.includes(member) && new RegExp(`(^|[^\\w$.])${escapeRegExp(member)}\\s*[?(:<]`, 'm').test(text)) members += 1;
   }
   return mentioned + members * 2;
 }
