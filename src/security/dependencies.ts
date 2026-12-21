@@ -284,11 +284,21 @@ export interface DependencyChange {
 
 /** Vulnerable packages the dependency graph says the pull request adds. */
 export function parseDependencyReview(changes: DependencyChange[]): DependencyAdvisory[] {
+  const key = (manifest: string, name: string, ghsa: string): string => `${manifest}\n${name.toLowerCase()}\n${ghsa.toUpperCase()}`;
+  // Advisories of versions the pull request removes: moving to a version still affected is not new.
+  const before = new Set<string>();
+  for (const change of changes) {
+    if (change.change_type !== 'removed' || !change.name || !change.manifest) continue;
+    for (const vulnerability of change.vulnerabilities ?? []) {
+      if (vulnerability.advisory_ghsa_id) before.add(key(change.manifest, change.name, vulnerability.advisory_ghsa_id));
+    }
+  }
   const advisories: DependencyAdvisory[] = [];
   for (const change of changes) {
     if (change.change_type !== 'added' || !change.name || !change.manifest) continue;
     for (const vulnerability of change.vulnerabilities ?? []) {
       if (!vulnerability.advisory_ghsa_id) continue;
+      if (before.has(key(change.manifest, change.name, vulnerability.advisory_ghsa_id))) continue;
       advisories.push({
         tool: 'github-dependency-review',
         ecosystem: change.ecosystem ?? '',

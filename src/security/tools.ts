@@ -619,6 +619,7 @@ const trivy: CodeScanner = {
       args: [
         'config', '--format', 'sarif', '--output', report, '--quiet', '--exit-code', '0', '--skip-check-update', '--skip-version-check',
         '--disable-telemetry', '--offline-scan', '--config', '', '--ignorefile', '', '--cache-dir', join(workspace.home, 'trivy'), workspace.head,
+      ],
       cwd: workspace.home,
       timeoutMs: context.timeoutMs,
       env: scannerEnv(workspace.home),
