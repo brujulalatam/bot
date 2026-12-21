@@ -138,7 +138,10 @@ was compromised in March 2026 (a malicious v0.69.4 was published), which is why 
    zizmor, ShellCheck and Opengrep publish none: measure it, and check the release against the project's
    GitHub release page.
 3. Update `ARG <TOOL>=… <TOOL>_SHA256=…`, and the table above.
-4. Build the image. CI checks that every tool starts as the worker user and runs the rule pack's tests.
+4. Build the image. CI checks that every tool starts as the worker user, runs every tool on
+   `test/fixtures/security-smoke` (`node dist/security/smoke.js`, which fails unless each one finishes) and runs
+   the rule pack's tests. The same applies to a changed flag: check it against the tool's `--help` for the
+   subcommand Lyzard uses (`trivy config` takes fewer flags than `trivy fs`, for example).
 
 ## The rule pack
 

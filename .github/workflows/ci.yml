@@ -41,6 +41,10 @@ jobs:
           docker run --rm --entrypoint sh lyzard-bot -c 'set -e; gitleaks version; trufflehog --version;
           opengrep --version; osv-scanner --version; zizmor --version; actionlint -version; poutine version;
           hadolint --version; shellcheck --version; trivy --version; bandit --version; guarddog --help > /dev/null'
+      - name: Run every security tool on the smoke test files
+        run: >-
+          docker run --rm -v "$PWD/test/fixtures/security-smoke:/fx:ro" --entrypoint node lyzard-bot
+          dist/security/smoke.js /fx
       - name: Test the Opengrep rule pack
         run: >-
           docker run --rm --entrypoint sh -v "$PWD/security-rules:/rules:ro" lyzard-bot
