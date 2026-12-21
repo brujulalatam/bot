@@ -4,3 +4,6 @@ merge:
 
 cleanup:
   merged_branches: true # also delete branches of pull requests merged by hand, and sweep old merged ones daily
+
+security:
+  ignore_paths: ["security-rules/**"] # the Opengrep rule pack's test files are vulnerable on purpose

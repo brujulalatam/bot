@@ -93,6 +93,30 @@ export const RepoConfigSchema = z
         max_files: z.number().int().min(50).max(20_000).default(3000),
       })
       .prefault({}),
+    security: z
+      .object({
+        /**
+         * Run security scanners (SAST, secrets, CI/CD, IaC, containers, dependencies) on the changed
+         * files before each review. Their results reach Claude as leads to confirm; vulnerable or
+         * suspicious new dependencies become findings of their own.
+         */
+        enabled: z.boolean().default(true),
+        /** `changed_lines` keeps results on the lines the pull request touches; `changed_files`, anywhere in its files. */
+        scope: z.enum(['changed_lines', 'changed_files']).default('changed_lines'),
+        /** Tools to leave out, by id (see docs/security-scanners.md). */
+        skip_tools: z.array(z.string()).default([]),
+        /** Globs the scanners skip, on top of review.ignore_paths. */
+        ignore_paths: z.array(z.string()).default([]),
+        /** Look up the dependencies the pull request adds or updates in vulnerability databases. */
+        dependencies: z.boolean().default(true),
+        /** Inspect the npm and PyPI packages the pull request adds or updates for malicious code. */
+        malicious_packages: z.boolean().default(true),
+        /** Most packages inspected per review (each one is downloaded and analyzed). */
+        max_package_checks: z.number().int().min(0).max(50).default(10),
+        /** Also read GitHub's code scanning alerts and dependency review, where the repository has them. */
+        github_alerts: z.boolean().default(true),
+      })
+      .prefault({}),
     merge: z
       .object({
         /**
@@ -155,6 +179,8 @@ export function routePreferences(
 
 export const CONFIG_PATHS = ['.lyzard.yml', '.lyzard.yaml', '.github/lyzard.yml', '.github/lyzard.yaml'];
 export const RULES_DIR = '.lyzard/rules';
+/** The repository's own Opengrep rules, run with Lyzard's by the security scan. */
+export const OPENGREP_RULES_DIR = '.lyzard/opengrep';
 
 /** Generated, vendored and lock files nobody wants reviewed. */
 export const DEFAULT_IGNORED_PATHS = [

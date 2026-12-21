@@ -1,0 +1,167 @@
+# Lyzard's own Opengrep rules for Java, Kotlin, C#, PHP and Ruby (Apache-2.0): the high-signal sinks only.
+rules:
+  - id: lyzard.java.command-injection
+    languages: [java, kotlin]
+    severity: ERROR
+    message: A process is started from a string that is not a constant; input in it can inject commands.
+    metadata: { cwe: 'CWE-78: OS Command Injection', owasp: 'A03:2021 - Injection', confidence: MEDIUM, category: security }
+    patterns:
+      - pattern-either:
+          - pattern: Runtime.getRuntime().exec($CMD, ...)
+          - pattern: new ProcessBuilder("$SH", "-c", $CMD, ...)
+      - pattern-not: Runtime.getRuntime().exec("...", ...)
+      - pattern-not: new ProcessBuilder("$SH", "-c", "...", ...)
+
+  - id: lyzard.java.sql-built-from-strings
+    languages: [java, kotlin]
+    severity: ERROR
+    message: A SQL statement is concatenated or formatted; use a PreparedStatement with parameters.
+    metadata: { cwe: "CWE-89: SQL Injection", owasp: 'A03:2021 - Injection', confidence: MEDIUM, category: security }
+    patterns:
+      - pattern-either:
+          - pattern: $STMT.$EXEC($ARG, ...)
+          - pattern: |
+              String $S = $ARG;
+              ...
+              $STMT.$EXEC($S, ...);
+      - metavariable-regex:
+          metavariable: $EXEC
+          regex: ^(execute|executeQuery|executeUpdate|executeLargeUpdate|addBatch|prepareStatement|createNativeQuery|createQuery|query|queryForObject|queryForList|update)$
+      - metavariable-pattern:
+          metavariable: $ARG
+          pattern-either:
+            - pattern: $A + $B
+            - pattern: String.format(...)
+      - metavariable-regex:
+          metavariable: $ARG
+          regex: (?is)^.*\b(select|insert|update|delete|replace|create|drop|alter|truncate|where|values|order by|group by)\b.*$
+
+  - id: lyzard.java.unsafe-deserialization
+    languages: [java, kotlin]
+    severity: ERROR
+    message: Java deserialization of untrusted bytes can run code through gadget chains.
+    metadata: { cwe: 'CWE-502: Deserialization of Untrusted Data', owasp: 'A08:2021 - Software and Data Integrity Failures', confidence: MEDIUM, category: security }
+    pattern-either:
+      - pattern: (ObjectInputStream $O).readObject()
+      - pattern: new XMLDecoder(...)
+      - pattern: (XStream $X).fromXML(...)
+
+  - id: lyzard.java.trust-all-certificates
+    languages: [java, kotlin]
+    severity: ERROR
+    message: This trust manager or hostname verifier accepts every certificate, disabling TLS authentication.
+    metadata: { cwe: 'CWE-295: Improper Certificate Validation', owasp: 'A02:2021 - Cryptographic Failures', confidence: MEDIUM, category: security }
+    pattern-either:
+      - pattern: |
+          class $C implements X509TrustManager {
+            ...
+            public void checkServerTrusted(...) {}
+            ...
+          }
+      - pattern: (String $H, SSLSession $S) -> true
+      - pattern: NoopHostnameVerifier.INSTANCE
+
+  - id: lyzard.java.csrf-disabled
+    languages: [java, kotlin]
+    severity: WARNING
+    message: CSRF protection is turned off; that is only safe for stateless APIs that do not use cookies for authentication.
+    metadata: { cwe: 'CWE-352: Cross-Site Request Forgery', owasp: 'A01:2021 - Broken Access Control', confidence: LOW, category: security }
+    pattern-either:
+      - pattern: $H.csrf().disable()
+      - pattern: $H.csrf($C -> $C.disable())
+      - pattern: $H.csrf(AbstractHttpConfigurer::disable)
+
+  - id: lyzard.csharp.command-or-sql-injection
+    languages: [csharp]
+    severity: ERROR
+    message: A command or SQL statement is built from a string that is not a constant.
+    metadata: { cwe: 'CWE-89: SQL Injection', owasp: 'A03:2021 - Injection', confidence: MEDIUM, category: security }
+    pattern-either:
+      - pattern: new SqlCommand("..." + $X, ...)
+      - pattern: new SqlCommand($"...", ...)
+      - pattern: $CTX.Database.ExecuteSqlRaw("..." + $X, ...)
+      - pattern: $CTX.Database.ExecuteSqlRaw($"...", ...)
+      - pattern: $SET.FromSqlRaw("..." + $X, ...)
+      - pattern: $SET.FromSqlRaw($"...", ...)
+      - pattern: Process.Start("$SH", "..." + $X)
+
+  - id: lyzard.csharp.unsafe-deserialization
+    languages: [csharp]
+    severity: ERROR
+    message: BinaryFormatter and type-name handling deserialize attacker-chosen types and can run code.
+    metadata: { cwe: 'CWE-502: Deserialization of Untrusted Data', owasp: 'A08:2021 - Software and Data Integrity Failures', confidence: HIGH, category: security }
+    pattern-either:
+      - pattern: new BinaryFormatter()
+      - pattern: 'new JsonSerializerSettings { ..., TypeNameHandling = TypeNameHandling.$T, ... }'
+
+  - id: lyzard.php.injection-from-request
+    languages: [php]
+    severity: ERROR
+    message: Request data reaches a command, code, query, include or deserializer without validation.
+    metadata: { cwe: 'CWE-20: Improper Input Validation', owasp: 'A03:2021 - Injection', confidence: MEDIUM, category: security }
+    mode: taint
+    pattern-sources:
+      - pattern-either:
+          - pattern: $_GET
+          - pattern: $_POST
+          - pattern: $_REQUEST
+          - pattern: $_COOKIE
+          - pattern: $_SERVER
+          - pattern: $_FILES
+    pattern-sanitizers:
+      - pattern-either:
+          - pattern: intval(...)
+          - pattern: escapeshellarg(...)
+          - pattern: htmlspecialchars(...)
+          - pattern: basename(...)
+    pattern-sinks:
+      - pattern-either:
+          - pattern: system(...)
+          - pattern: exec(...)
+          - pattern: shell_exec(...)
+          - pattern: passthru(...)
+          - pattern: popen(...)
+          - pattern: proc_open(...)
+          - pattern: eval(...)
+          - pattern: assert(...)
+          - pattern: unserialize(...)
+          - pattern: mysqli_query($C, ...)
+          - pattern: $DB->query(...)
+          - pattern: include $X
+          - pattern: require $X
+          - pattern: include_once $X
+          - pattern: require_once $X
+          - pattern: file_get_contents(...)
+
+  - id: lyzard.ruby.injection
+    languages: [ruby]
+    severity: ERROR
+    message: Request parameters reach a command, code, query or deserializer.
+    metadata: { cwe: 'CWE-20: Improper Input Validation', owasp: 'A03:2021 - Injection', confidence: MEDIUM, category: security }
+    mode: taint
+    pattern-sources:
+      - pattern-either:
+          - pattern: params
+          - pattern: cookies
+          - pattern: request.$X
+    pattern-sanitizers:
+      - pattern-either:
+          - pattern: $X.to_i
+          - pattern: Shellwords.escape(...)
+    pattern-sinks:
+      - pattern-either:
+          - pattern: system(...)
+          - pattern: exec(...)
+          - pattern: '`...`'
+          - pattern: IO.popen(...)
+          - pattern: Open3.$M(...)
+          - pattern: eval(...)
+          - pattern: instance_eval(...)
+          - pattern: $M.where("..." + ...)
+          - pattern: '$M.where("...#{...}...")'
+          - pattern: $M.find_by_sql(...)
+          - pattern: Marshal.load(...)
+          - pattern: YAML.load(...)
+          - pattern: send_file(...)
+          - pattern: redirect_to(...)
+          - pattern: $X.constantize

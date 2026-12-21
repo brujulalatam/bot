@@ -1,0 +1,509 @@
+import { readFile } from 'node:fs/promises';
+import { join } from 'node:path';
+import picomatch from 'picomatch';
+import { type ToolRunner, scannerEnv } from '@/security/process';
+import { type SarifResult, levelSeverity, parseSarif, repositoryPath, sarifErrors, severityWord, tidyMessage } from '@/security/sarif';
+import type { ScanHit, ScanSeverity } from '@/security/types';
+import type { Workspace } from '@/security/workspace';
+
+export interface ToolContext {
+  workspace: Workspace;
+  run: ToolRunner;
+  timeoutMs: number;
+  /** Lyzard's Opengrep rule pack. */
+  rulesDir: string;
+  /** Whether the repository brought Opengrep rules of its own (in `workspace.rules`). */
+  repoRules: boolean;
+}
+
+/** A scanner of the changed files. `targets` picks the files it looks at; none means it is skipped. */
+export interface CodeScanner {
+  id: string;
+  name: string;
+  targets: (files: string[]) => string[];
+  scan: (context: ToolContext, targets: string[]) => Promise<{ hits: ScanHit[]; results: number; detail?: string }>;
+}
+
+const matcher = (globs: string[]) => picomatch(globs, { dot: true, nocase: true });
+
+const CODE_FILES = matcher(['**/*.{js,jsx,mjs,cjs,ts,tsx,mts,cts,py,go,java,kt,kts,cs,php,rb}']);
+const PYTHON_FILES = matcher(['**/*.py']);
+export const WORKFLOW_FILES = matcher(['.github/workflows/*.{yml,yaml}', '**/action.{yml,yaml}']);
+const PIPELINE_FILES = matcher([
+  '.github/workflows/*.{yml,yaml}',
+  '**/action.{yml,yaml}',
+  '**/.gitlab-ci.yml',
+  '**/azure-pipelines.yml',
+  '**/.tekton/**/*.{yml,yaml}',
+]);
+const DOCKER_FILES = matcher(['**/Dockerfile', '**/Dockerfile.*', '**/*.dockerfile', '**/Containerfile', '**/Containerfile.*']);
+const SHELL_FILES = matcher(['**/*.{sh,bash,ksh}']);
+const INFRA_FILES = matcher([
+  '**/*.{tf,tfvars,hcl,bicep}',
+  '**/*.{yml,yaml}',
+  '**/*.template.json',
+  '**/*cloudformation*.json',
+  '**/Dockerfile',
+  '**/Dockerfile.*',
+  '**/Containerfile',
+]);
+/** Lockfiles and manifests are dependency data, not code: the secret scanners skip them. */
+const NOT_FOR_SECRETS = matcher([
+  '**/package-lock.json',
+  '**/npm-shrinkwrap.json',
+  '**/pnpm-lock.yaml',
+  '**/yarn.lock',
+  '**/bun.lock',
+  '**/Cargo.lock',
+  '**/poetry.lock',
+  '**/uv.lock',
+  '**/Pipfile.lock',
+  '**/go.sum',
+  '**/composer.lock',
+  '**/Gemfile.lock',
+]);
+
+const absolute = (workspace: Workspace, path: string): string => join(workspace.head, ...path.split('/'));
+const outFile = (workspace: Workspace, name: string): string => join(workspace.home, name);
+
+async function readOutput(path: string): Promise<string> {
+  try {
+    return await readFile(path, 'utf8');
+  } catch {
+    return '';
+  }
+}
+
+/** Throws when a tool failed without writing anything usable. */
+function requireOutput(tool: string, text: string, stderr: string, code: number | null): string {
+  if (text.trim() !== '') return text;
+  throw new Error(`${tool} exited with ${code ?? 'a signal'}${stderr.trim() ? `: ${tidyMessage(stderr).slice(0, 200)}` : ''}`);
+}
+
+/** One step less severe, for results the tool itself is not confident about. */
+function downgrade(severity: ScanSeverity): ScanSeverity {
+  return ({ critical: 'high', high: 'medium', medium: 'low', low: 'info', info: 'info' } as const)[severity];
+}
+
+function capAt(severity: ScanSeverity, cap: ScanSeverity): ScanSeverity {
+  const order: ScanSeverity[] = ['info', 'low', 'medium', 'high', 'critical'];
+  return order.indexOf(severity) > order.indexOf(cap) ? cap : severity;
+}
+
+// ── Secrets ────────────────────────────────────────────────────────────────
+
+const gitleaks: CodeScanner = {
+  id: 'gitleaks',
+  name: 'Gitleaks',
+  targets: (files) => files.filter((path) => !NOT_FOR_SECRETS(path)),
+  async scan(context, targets) {
+    const { workspace } = context;
+    const report = outFile(workspace, 'gitleaks.sarif');
+    const output = await context.run({
+      binary: 'gitleaks',
+      args: ['dir', workspace.head, '--report-format', 'sarif', '--report-path', report, '--no-banner', '--redact=100', '--exit-code', '0', '--log-level', 'error', '--max-target-megabytes', '5'],
+      cwd: workspace.home,
+      timeoutMs: context.timeoutMs,
+      env: scannerEnv(workspace.home),
+    });
+    const text = requireOutput('gitleaks', await readOutput(report), output.stderr, output.code);
+    const wanted = new Set(targets);
+    const hits = parseSarif(text, {
+      tool: 'gitleaks',
+      kind: 'secret',
+      root: workspace.head,
+      severity: () => 'high',
+      message: () => '',
+    })
+      .filter((hit) => wanted.has(hit.path))
+      .map((hit) => ({ ...hit, message: `Possible ${hit.rule} secret` }));
+    return { hits, results: hits.length };
+  },
+};
+
+interface TruffleHogLine {
+  SourceMetadata?: { Data?: { Filesystem?: { file?: string; line?: number } } };
+  DetectorName?: string;
+  Verified?: boolean;
+}
+
+/** TruffleHog's JSON lines hold the raw secret; only the detector, file and line are read. */
+export function parseTruffleHog(text: string, root: string): ScanHit[] {
+  const hits: ScanHit[] = [];
+  for (const line of text.split('\n')) {
+    if (!line.trim().startsWith('{')) continue;
+    let entry: TruffleHogLine;
+    try {
+      entry = JSON.parse(line) as TruffleHogLine;
+    } catch {
+      continue;
+    }
+    const location = entry.SourceMetadata?.Data?.Filesystem;
+    const path = location?.file ? repositoryPath(location.file, root) : null;
+    if (!path || !entry.DetectorName) continue;
+    const lineNumber = Math.max(1, Math.trunc(location?.line ?? 1));
+    hits.push({
+      tool: 'trufflehog',
+      rule: entry.DetectorName,
+      kind: 'secret',
+      severity: 'high',
+      path,
+      startLine: lineNumber,
+      endLine: lineNumber,
+      message: `Possible ${entry.DetectorName} credential (not verified against the provider)`,
+      cwe: 'CWE-798',
+      url: null,
+    });
+  }
+  return hits;
+}
+
+const trufflehog: CodeScanner = {
+  id: 'trufflehog',
+  name: 'TruffleHog',
+  targets: (files) => files.filter((path) => !NOT_FOR_SECRETS(path)),
+  async scan(context, targets) {
+    const { workspace } = context;
+    // --no-verification: a found credential is never sent to its provider.
+    const output = await context.run({
+      binary: 'trufflehog',
+      args: ['filesystem', workspace.head, '--json', '--no-verification', '--no-update', '--log-level=-1'],
+      cwd: workspace.home,
+      timeoutMs: context.timeoutMs,
+      env: scannerEnv(workspace.home),
+    });
+    if (output.code !== 0 && output.stdout.trim() === '') requireOutput('trufflehog', '', output.stderr, output.code);
+    const wanted = new Set(targets);
+    const hits = parseTruffleHog(output.stdout, workspace.head).filter((hit) => wanted.has(hit.path));
+    return { hits, results: hits.length };
+  },
+};
+
+// ── Code ───────────────────────────────────────────────────────────────────
+
+/** Opengrep prefixes rule ids with the config folder ("app.security-rules.lyzard.js.x"). */
+export function opengrepRuleId(id: string): string {
+  const own = id.lastIndexOf('lyzard.');
+  return own >= 0 ? id.slice(own) : id;
+}
+
+/** Rules from the repository's `.lyzard/opengrep` are named `repo.<id>`, so they never pass for Lyzard's. */
+export function repoRuleId(id: string): string {
+  const marker = 'repo-rules.';
+  const at = id.indexOf(marker);
+  return `repo.${at >= 0 ? id.slice(at + marker.length) : id}`;
+}
+
+async function runOpengrep(
+  context: ToolContext,
+  config: string,
+  targets: string[],
+  name: string,
+  ruleId: (id: string) => string,
+): Promise<{ hits: ScanHit[]; errors: string[] }> {
+  const { workspace } = context;
+  const report = outFile(workspace, `${name}.sarif`);
+  const output = await context.run({
+    binary: 'opengrep',
+    args: ['scan', '--config', config, '--sarif', '--output', report, '--quiet', '--timeout', '30', '--max-target-bytes', '2000000', '--jobs', '2', ...targets.map((path) => absolute(workspace, path))],
+    cwd: workspace.home,
+    timeoutMs: context.timeoutMs,
+    env: scannerEnv(workspace.home),
+  });
+  const text = requireOutput('opengrep', await readOutput(report), output.stderr, output.code);
+  return {
+    hits: parseSarif(text, { tool: 'opengrep', kind: 'code', root: workspace.head, ruleId }),
+    errors: output.code === 0 ? [] : sarifErrors(text),
+  };
+}
+
+const opengrep: CodeScanner = {
+  id: 'opengrep',
+  name: 'Opengrep',
+  targets: (files) => files.filter((path) => CODE_FILES(path)),
+  async scan(context, targets) {
+    // Lyzard's rules and the repository's own run apart, so a broken rule file in the repository
+    // cannot switch off the others.
+    const own = await runOpengrep(context, context.rulesDir, targets, 'opengrep', opengrepRuleId);
+    if (own.errors.length > 0 && own.hits.length === 0) throw new Error(own.errors[0]);
+    const hits = [...own.hits];
+    let detail: string | undefined;
+    if (context.repoRules) {
+      try {
+        const repo = await runOpengrep(context, context.workspace.rules, targets, 'opengrep-repo', repoRuleId);
+        hits.push(...repo.hits);
+        if (repo.errors.length > 0) detail = `.lyzard/opengrep: ${repo.errors[0]}`;
+      } catch (error) {
+        detail = `.lyzard/opengrep: ${(error as Error).message}`;
+      }
+    }
+    return { hits, results: hits.length, ...(detail ? { detail } : {}) };
+  },
+};
+
+const bandit: CodeScanner = {
+  id: 'bandit',
+  name: 'Bandit',
+  targets: (files) => files.filter((path) => PYTHON_FILES(path)),
+  async scan(context, targets) {
+    const { workspace } = context;
+    const report = outFile(workspace, 'bandit.sarif');
+    const output = await context.run({
+      binary: 'bandit',
+      args: ['-f', 'sarif', '-o', report, '-q', '--exit-zero', ...targets.map((path) => absolute(workspace, path))],
+      cwd: workspace.home,
+      timeoutMs: context.timeoutMs,
+      env: scannerEnv(workspace.home),
+    });
+    const text = requireOutput('bandit', await readOutput(report), output.stderr, output.code);
+    const hits = parseSarif(text, {
+      tool: 'bandit',
+      kind: 'code',
+      root: workspace.head,
+      severity: (result) => {
+        const severity = severityWord(result.properties?.issue_severity);
+        if (!severity) return null;
+        return severityWord(result.properties?.issue_confidence) === 'low' ? downgrade(severity) : severity;
+      },
+    });
+    return { hits, results: hits.length };
+  },
+};
+
+// ── CI/CD pipelines ────────────────────────────────────────────────────────
+
+const zizmor: CodeScanner = {
+  id: 'zizmor',
+  name: 'zizmor',
+  targets: (files) => files.filter((path) => WORKFLOW_FILES(path)),
+  async scan(context, targets) {
+    const { workspace } = context;
+    // --offline: no GitHub token is handed to it, and it makes no network calls.
+    const output = await context.run({
+      binary: 'zizmor',
+      args: ['--format', 'sarif', '--offline', ...targets.map((path) => absolute(workspace, path))],
+      cwd: workspace.home,
+      timeoutMs: context.timeoutMs,
+      env: scannerEnv(workspace.home),
+    });
+    const text = requireOutput('zizmor', output.stdout, output.stderr, output.code);
+    const hits = parseSarif(text, {
+      tool: 'zizmor',
+      kind: 'workflow',
+      root: workspace.head,
+      ruleId: (id) => id.replace(/^zizmor\//, ''),
+      severity: (result) => {
+        const severity = severityWord(result.properties?.['zizmor/severity']);
+        if (!severity) return null;
+        return severityWord(result.properties?.['zizmor/confidence']) === 'low' ? downgrade(severity) : severity;
+      },
+    });
+    return { hits, results: hits.length };
+  },
+};
+
+interface ActionlintError {
+  message?: string;
+  filepath?: string;
+  line?: number;
+  kind?: string;
+}
+
+export function parseActionlint(text: string, root: string): ScanHit[] {
+  let errors: ActionlintError[];
+  try {
+    errors = JSON.parse(text || '[]') as ActionlintError[];
+  } catch {
+    throw new Error('actionlint did not write valid JSON');
+  }
+  const hits: ScanHit[] = [];
+  for (const error of errors) {
+    if (!error.filepath || !error.message) continue;
+    const path = repositoryPath(error.filepath, root);
+    if (!path) continue;
+    const message = error.message;
+    const security = /untrusted|credential|secret|injection/i.test(message);
+    const line = Math.max(1, Math.trunc(error.line ?? 1));
+    hits.push({
+      tool: 'actionlint',
+      rule: error.kind ?? 'actionlint',
+      kind: 'workflow',
+      severity: security ? 'high' : error.kind === 'shellcheck' ? 'low' : 'medium',
+      path,
+      startLine: line,
+      endLine: line,
+      message: tidyMessage(message),
+      cwe: security ? 'CWE-94' : null,
+      url: null,
+    });
+  }
+  return hits;
+}
+
+const actionlint: CodeScanner = {
+  id: 'actionlint',
+  name: 'actionlint',
+  targets: (files) => files.filter((path) => path.startsWith('.github/workflows/') && /\.ya?ml$/i.test(path)),
+  async scan(context, targets) {
+    const { workspace } = context;
+    const output = await context.run({
+      binary: 'actionlint',
+      args: ['-format', '{{json .}}', '-no-color', ...targets],
+      cwd: workspace.head,
+      timeoutMs: context.timeoutMs,
+      env: scannerEnv(workspace.home),
+    });
+    // Exit 1 means "found problems"; anything above is a failure of the tool itself.
+    if ((output.code ?? 2) > 1) requireOutput('actionlint', '', output.stderr, output.code);
+    const hits = parseActionlint(output.stdout, workspace.head);
+    return { hits, results: hits.length };
+  },
+};
+
+const poutine: CodeScanner = {
+  id: 'poutine',
+  name: 'poutine',
+  targets: (files) => files.filter((path) => PIPELINE_FILES(path)),
+  async scan(context, targets) {
+    const { workspace } = context;
+    const output = await context.run({
+      binary: 'poutine',
+      args: ['analyze_local', workspace.head, '--format', 'sarif', '--quiet', '--disable-version-check'],
+      cwd: workspace.home,
+      timeoutMs: context.timeoutMs,
+      env: scannerEnv(workspace.home),
+    });
+    const text = requireOutput('poutine', output.stdout, output.stderr, output.code);
+    const wanted = new Set(targets);
+    const hits = parseSarif(text, {
+      tool: 'poutine',
+      kind: 'workflow',
+      root: workspace.head,
+      severity: (result) => {
+        const severity = levelSeverity(result.level);
+        if (!severity) return null;
+        return result.properties?.['boost/confidence'] === 'low' ? downgrade(severity) : severity;
+      },
+    }).filter((hit) => wanted.has(hit.path));
+    return { hits, results: hits.length };
+  },
+};
+
+// ── Containers, shell scripts and infrastructure ───────────────────────────
+
+const hadolint: CodeScanner = {
+  id: 'hadolint',
+  name: 'Hadolint',
+  targets: (files) => files.filter((path) => DOCKER_FILES(path)),
+  async scan(context, targets) {
+    const { workspace } = context;
+    const output = await context.run({
+      binary: 'hadolint',
+      args: ['-f', 'sarif', '--no-fail', ...targets.map((path) => absolute(workspace, path))],
+      cwd: workspace.home,
+      timeoutMs: context.timeoutMs,
+      env: scannerEnv(workspace.home),
+    });
+    const text = requireOutput('hadolint', output.stdout, output.stderr, output.code);
+    const hits = parseSarif(text, {
+      tool: 'hadolint',
+      kind: 'container',
+      root: workspace.head,
+      // Mostly hardening and best practice: never above medium on its own.
+      severity: (result: SarifResult) => capAt(levelSeverity(result.level) ?? 'low', 'medium'),
+    }).map((hit) => ({ ...hit, url: hit.url ?? (hit.rule.startsWith('DL') ? `https://github.com/hadolint/hadolint/wiki/${hit.rule}` : null) }));
+    return { hits, results: hits.length };
+  },
+};
+
+interface ShellcheckComment {
+  file?: string;
+  line?: number;
+  endLine?: number;
+  level?: string;
+  code?: number;
+  message?: string;
+}
+
+export function parseShellcheck(text: string, root: string): ScanHit[] {
+  let parsed: { comments?: ShellcheckComment[] };
+  try {
+    parsed = JSON.parse(text || '{"comments":[]}') as { comments?: ShellcheckComment[] };
+  } catch {
+    throw new Error('shellcheck did not write valid JSON');
+  }
+  const hits: ScanHit[] = [];
+  for (const comment of parsed.comments ?? []) {
+    if (!comment.file || !comment.message || comment.code === undefined) continue;
+    const path = repositoryPath(comment.file, root);
+    if (!path) continue;
+    const start = Math.max(1, Math.trunc(comment.line ?? 1));
+    hits.push({
+      tool: 'shellcheck',
+      rule: `SC${comment.code}`,
+      kind: 'shell',
+      severity: comment.level === 'error' ? 'medium' : 'low',
+      path,
+      startLine: start,
+      endLine: Math.max(start, Math.trunc(comment.endLine ?? start)),
+      message: tidyMessage(comment.message),
+      cwe: null,
+      url: `https://www.shellcheck.net/wiki/SC${comment.code}`,
+    });
+  }
+  return hits;
+}
+
+const shellcheck: CodeScanner = {
+  id: 'shellcheck',
+  name: 'ShellCheck',
+  targets: (files) => files.filter((path) => SHELL_FILES(path)),
+  async scan(context, targets) {
+    const { workspace } = context;
+    const output = await context.run({
+      binary: 'shellcheck',
+      args: ['-f', 'json1', '-S', 'warning', ...targets.map((path) => absolute(workspace, path))],
+      cwd: workspace.home,
+      timeoutMs: context.timeoutMs,
+      env: scannerEnv(workspace.home),
+    });
+    if ((output.code ?? 2) > 1) requireOutput('shellcheck', '', output.stderr, output.code);
+    const hits = parseShellcheck(output.stdout, workspace.head);
+    return { hits, results: hits.length };
+  },
+};
+
+/** Trivy's SARIF message repeats the artifact, type and severity; the sentence after "Message:" is the point. */
+export function trivyMessage(text: string): string {
+  return /Message: ([\s\S]*?)(?:\nLink: [\s\S]*)?$/.exec(text)?.[1] ?? text;
+}
+
+const trivy: CodeScanner = {
+  id: 'trivy',
+  name: 'Trivy (IaC)',
+  targets: (files) => files.filter((path) => INFRA_FILES(path)),
+  async scan(context, targets) {
+    const { workspace } = context;
+    const report = outFile(workspace, 'trivy.sarif');
+    // --skip-check-update: the checks embedded in the pinned binary; nothing is downloaded at scan time.
+    const output = await context.run({
+      binary: 'trivy',
+      args: ['config', '--format', 'sarif', '--output', report, '--quiet', '--exit-code', '0', '--skip-check-update', '--cache-dir', join(workspace.home, 'trivy'), workspace.head],
+      cwd: workspace.home,
+      timeoutMs: context.timeoutMs,
+      env: scannerEnv(workspace.home),
+    });
+    const text = requireOutput('trivy', await readOutput(report), output.stderr, output.code);
+    const wanted = new Set(targets);
+    const hits = parseSarif(text, {
+      tool: 'trivy',
+      kind: 'infrastructure',
+      root: workspace.head,
+      message: trivyMessage,
+    }).filter((hit) => wanted.has(hit.path));
+    return { hits, results: hits.length };
+  },
+};
+
+/** Every scanner of changed files, in the order the dashboard lists them. */
+export const CODE_SCANNERS: CodeScanner[] = [opengrep, bandit, gitleaks, trufflehog, zizmor, actionlint, poutine, hadolint, shellcheck, trivy];

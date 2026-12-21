@@ -34,6 +34,11 @@ README.md for features and setup.
   (the App, replaying deliveries the backend already verified).
 - `src/llm/` — Anthropic client (structured outputs + streaming + refusal fallback, model chosen per request),
   tiers and prices (`models.ts`), system prompts.
+- `src/security/` — the security scan of a pull request: the catalog of tools (`tools.ts`), dependency
+  checks (`dependencies.ts`: OSV-Scanner, GuardDog, GitHub dependency review), the orchestrator (`scan.ts`:
+  temporary workspace, changed-lines filter), process isolation (`process.ts`), SARIF parsing, GitHub sources and
+  the findings the scan reports by itself (`findings.ts`). `security-rules/` holds Lyzard's Opengrep rule pack
+  and its tests (`opengrep scan --test security-rules`); the Dockerfile pins every tool by version and sha256.
 - `src/graph/` — the code graph with no native dependencies; `cache.ts` is the bot's only local data
   (`LYZARD_DATA_DIR/graph`, parsed files by blob SHA).
 - `src/routing/` — model routing: pure rules (`router.ts`), task signals (`signals.ts`), escalation runner
@@ -73,4 +78,8 @@ README.md for features and setup.
 - Comments, reports and pull request text never name the model vendor's coding tools or the model; token counts
   and cost are fine.
 - Injected classes are imported as values (not `import type`) so Nest sees their constructor metadata.
+- Security tools run through `runTool` with `scannerEnv`: never pass the worker's environment, and never keep or
+  show a secret value a scanner found (only the detector, file and line).
+- Bumping a security tool means a new version and a new sha256 in the Dockerfile, and a run of the image's checks
+  (see docs/security-scanners.md).
 - Run `npm run check` (typecheck, lint, tests, build) before finishing a change.
