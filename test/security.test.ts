@@ -636,7 +636,7 @@ describe('review engine with scanner results', () => {
       summary: 's',
       walkthrough: [],
       findings: [
-        { previous_id: null, path: 'src/user.ts', start_line: 3, end_line: 3, severity: 'critical', category: 'security', title: 'Command injection', explanation: 'x', fix: null, scanner_refs: ['S1', 's2', 'S9', 'S1'], human_only: null },
+        { previous_id: null, path: 'src/user.ts', start_line: 3, end_line: 3, severity: 'critical', category: 'security', title: 'Command injection', explanation: 'x', fix: null, scanner_refs: ['S1', 's2', 'S9', 'S1'], human_only: null, human_options: null },
       ],
       resolved_previous_ids: [],
       checks: [],

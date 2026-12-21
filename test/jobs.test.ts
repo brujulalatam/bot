@@ -145,6 +145,101 @@ describe('review job', () => {
   });
 });
 
+describe('options of a finding that needs a person', () => {
+  const HUMAN_REVIEW = {
+    ...REVIEW_OUTPUT,
+    findings: [
+      {
+        ...REVIEW_OUTPUT.findings[0]!,
+        title: 'Who may read names is a product call',
+        fix: null,
+        human_only: 'Which users may read names is a product decision.',
+        human_options: [
+          { title: 'Owners only', detail: 'Return null unless the caller owns the record.' },
+          { title: 'Return null for unknown ids', detail: 'Keep it public but stop the crash.' },
+          { title: 'Everyone', detail: 'Leave it as is.' },
+        ],
+      },
+    ],
+  };
+  let env: ReturnType<typeof setup>;
+  let context: PrJobContext;
+  let llm: ReturnType<typeof fakeLlm>;
+  let replies: Array<{ id: number; body: string }>;
+
+  beforeEach(async () => {
+    env = setup();
+    replies = [];
+    env.gh
+      .on('GET /repos/acme/app/pulls/1/comments', () => [])
+      .on('POST /repos/acme/app/pulls/1/comments/:id/replies', (request) => {
+        replies.push({ id: Number(request.path.split('/').at(-2)), body: (request.body as { body: string }).body });
+        return { id: 1 };
+      });
+    llm = fakeLlm({
+      review: HUMAN_REVIEW,
+      chat: {
+        reply: 'Unknown ids now return null.',
+        edits: [{ path: 'src/user.ts', find: '  return user.name;', replace: '  return user?.name ?? null;' }],
+        commit_message: 'Return null for unknown ids',
+      },
+    });
+    context = { octokit: env.gh.octokit(), pr: { owner: 'acme', repo: 'app', number: 1 }, deps: testDeps(llm) };
+    await reviewPullRequest(context, 'auto');
+  });
+
+  const findingOf = () => extractState(env.comments[0]!.body, 'test-secret')!.review!.findings[0]!;
+
+  it('lists the options in the review thread and on the dashboard', () => {
+    const inline = (env.gh.sent('POST', '/pulls/1/reviews')[0]!.body as { comments: Array<{ body: string }> }).comments[0]!.body;
+    expect(inline).toContain('2. **Return null for unknown ids**: Keep it public but stop the crash.');
+    expect(inline).toContain('`@lyzard apply option 1`');
+    expect(env.comments[0]!.body).toContain(`\`@lyzard apply option 1 ${findingOf().id}\``);
+  });
+
+  it('applies the option picked in the finding thread as a commit', async () => {
+    await handleMention(context, { kind: 'review', commentId: 901, inReplyTo: 900, author: 'dev', request: 'apply option 2', path: 'src/user.ts', line: 3 });
+
+    const chat = llm.calls.at(-1)!;
+    expect(chat.label).toBe('chat');
+    expect(chat.prompt).toContain('Chosen option 2: Return null for unknown ids. Keep it public but stop the crash.');
+    expect(chat.prompt).toContain(`Finding ${findingOf().id}: Who may read names is a product call`);
+    const tree = env.trees[0] as { tree: Array<{ content: string }> };
+    expect(tree.tree[0]!.content).toContain('  return user?.name ?? null;');
+    expect(replies.at(-1)).toMatchObject({ id: 900 });
+    expect(replies.at(-1)!.body).toContain('Pushed [ddddddd]');
+  });
+
+  it('applies an option named by finding id in the conversation, and explains a wrong one', async () => {
+    const id = findingOf().id;
+    await handleMention(context, { kind: 'issue', commentId: 600, author: 'dev', request: `aplicá la opción 1 a ${id.toUpperCase()}` });
+    expect(llm.calls.at(-1)!.prompt).toContain('Chosen option 1: Owners only.');
+    expect(env.trees).toHaveLength(1);
+
+    const calls = llm.calls.length;
+    await handleMention(context, { kind: 'issue', commentId: 601, author: 'dev', request: `apply option 4 ${id}` });
+    await handleMention(context, { kind: 'issue', commentId: 602, author: 'dev', request: 'apply option 1 ffffffff' });
+    expect(llm.calls).toHaveLength(calls);
+    const notFound = env.comments.slice(-2).map((comment) => comment.body);
+    expect(notFound[0]).toContain('I could not tell which option to apply');
+    expect(notFound[0]).toContain('`@lyzard apply option 4 a1b2c3d4`');
+    expect(notFound[1]).toContain('`@lyzard apply option 1`');
+  });
+
+  it('takes the only finding with options when the conversation names none', async () => {
+    await handleMention(context, { kind: 'issue', commentId: 603, author: 'dev', request: 'option 3' });
+    expect(llm.calls.at(-1)!.prompt).toContain('Chosen option 3: Everyone. Leave it as is.');
+  });
+
+  it('keeps the command for collaborators', async () => {
+    const calls = llm.calls.length;
+    env.gh.on('GET /repos/acme/app/contents/.lyzard.yml', () => ({ type: 'file', encoding: 'base64', content: base64('chat:\n  allow: anyone\n'), path: '.lyzard.yml' }));
+    await handleMention(context, { kind: 'issue', commentId: 604, author: 'stranger', request: 'apply option 2' });
+    expect(llm.calls).toHaveLength(calls);
+    expect(env.comments.at(-1)!.body).toContain('Only collaborators with write access can use this command.');
+  });
+});
+
 describe('routing in jobs', () => {
   it('reviews a small change on the balanced tier and says so on the dashboard', async () => {
     const env = setup();

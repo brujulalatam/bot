@@ -137,8 +137,41 @@ describe('renderDashboardBody', () => {
     expect(body).toContain('+lookup(id) ?? null');
     expect(body).toContain('New file `test/app.test.ts`');
     expect(body).toContain('🧑 **Needs a person:** Which users may see this is a product decision.');
-    expect(renderInlineComment(finding({ fix }), messagesFor('en'))).not.toContain('```suggestion');
-    expect(renderInlineComment(finding(), messagesFor('en'))).toContain('```suggestion');
+    expect(renderInlineComment(finding({ fix }), messagesFor('en'), '@lyzard')).not.toContain('```suggestion');
+    expect(renderInlineComment(finding(), messagesFor('en'), '@lyzard')).toContain('```suggestion');
+  });
+
+  it('lists the ways to resolve a finding that needs a person, and how to ask for one', () => {
+    const human = finding({
+      id: 'a1b2c3d4',
+      severity: 'minor',
+      fix: null,
+      humanOnly: 'Which users may see this is a product decision.',
+      humanOptions: [
+        { title: 'Paid users only', detail: 'Check the plan before\n\nshowing it.' },
+        { title: 'Everyone @octocat', detail: 'Show it to all users.' },
+        { title: 'Nobody', detail: '' },
+      ],
+    });
+    const body = renderDashboardBody(stateWithReview([human]), options);
+    expect(body).toContain('**3 ways to resolve it:**');
+    expect(body).toContain('1. **Paid users only**: Check the plan before showing it.');
+    expect(body).toContain('3. **Nobody**\n');
+    expect(body).not.toContain('@octocat');
+    expect(body).toContain('comment `@lyzard apply option 1 a1b2c3d4` (or another number)');
+
+    const inline = renderInlineComment(human, messagesFor('en'), '@lyzard');
+    expect(inline).toContain('2. **Everyone');
+    expect(inline).toContain('reply in this thread with `@lyzard apply option 1` (or another number)');
+
+    const spanish = renderInlineComment(human, messagesFor('es'), '@lyzard');
+    expect(spanish).toContain('**3 formas de resolverlo:**');
+    expect(spanish).toContain('`@lyzard aplicá la opción 1`');
+
+    // Without options it says how to ask for some.
+    const bare = finding({ id: 'b2', fix: null, path: 'src/a.ts', startLine: 7, humanOnly: 'A product decision.' });
+    expect(renderInlineComment(bare, messagesFor('en'), '@lyzard')).toContain('`@lyzard how do I resolve this?`');
+    expect(renderDashboardBody(stateWithReview([bare]), options)).toContain('`@lyzard how do I resolve the finding in src/a.ts:7?`');
   });
 
   it('keeps the fixes of minor findings while other parts can still shrink', () => {

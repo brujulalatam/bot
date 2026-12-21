@@ -57,6 +57,14 @@ export interface Messages {
   showFix: string;
   fixNewFile: (path: string) => string;
   humanOnly: string;
+  /** Heading of the ways a person can resolve a finding that has no fix. */
+  humanOptions: (count: number) => string;
+  /** The comment that asks Lyzard to apply one of them (`ref`: the finding id, outside its own thread). */
+  optionCommand: (mention: string, option: number, ref?: string) => string;
+  /** The question that asks Lyzard how to resolve a finding (`where`: its place, outside its own thread). */
+  askCommand: (mention: string, where?: string) => string;
+  /** How to ask for one: in the finding's own review thread, in the conversation, or with no options listed. */
+  humanOptionsTip: { thread: (command: string) => string; conversation: (command: string) => string; ask: (command: string) => string };
   fixInDashboard: string;
   /** Report fixes: why the worker left a finding unchanged. */
   fixProblem: Record<FixProblem, string>;
@@ -106,6 +114,8 @@ export interface Messages {
     cannotCommitFork: string;
     cannotCommitPermission: string;
     needsWriteAccess: string;
+    /** `apply option N` named no finding with options, or a number it does not have. */
+    optionNotFound: (example: string) => string;
     error: (detail: string) => string;
   };
   /** The security scan section, and the findings the scan reports by itself. */
@@ -182,6 +192,14 @@ const en: Messages = {
   showFix: 'Show the suggested fix',
   fixNewFile: (path) => `New file ${path}`,
   humanOnly: 'Needs a person',
+  humanOptions: (count) => `${count} ${count === 1 ? 'way' : 'ways'} to resolve it`,
+  optionCommand: (mention, option, ref) => `${mention} apply option ${option}${ref ? ` ${ref}` : ''}`,
+  askCommand: (mention, where) => `${mention} how do I resolve ${where ? `the finding in ${where}` : 'this'}?`,
+  humanOptionsTip: {
+    thread: (command) => `💬 Pick one: reply in this thread with \`${command}\` (or another number) and Lyzard pushes it as a commit.`,
+    conversation: (command) => `💬 Pick one: comment \`${command}\` (or another number) and Lyzard pushes it as a commit.`,
+    ask: (command) => `💬 Not sure how? Comment \`${command}\` and Lyzard suggests ways to resolve it.`,
+  },
   fixInDashboard: 'The fix also changes other places: apply it from the Lyzard comment of this pull request.',
   fixProblem: {
     'no-answer': 'Lyzard did not answer for this finding.',
@@ -263,6 +281,7 @@ const en: Messages = {
     `\`${mention} review\` reviews the latest commit again. From the web: tick "Review this pull request again" above, add the \`lyzard-review\` label, or press "Review again" on the Lyzard check.`,
     `\`${mention} fix ci\` analyzes the failing CI and pushes a fix when the cause is in the code.`,
     `\`${mention} pause\` / \`${mention} resume\` stops or restarts automatic reviews on this pull request.`,
+    `\`${mention} apply option 2\` applies one of the ways listed under a finding that needs a person (in its thread, or followed by the finding id here).`,
     'Tick a checkbox above to apply a suggested fix. Add the `lyzard-skip` label to skip a pull request.',
     'Configure Lyzard with a `.lyzard.yml` file and review rules in `.lyzard/rules/*.md`.',
   ],
@@ -291,6 +310,8 @@ const en: Messages = {
     cannotCommitPermission:
       'Only collaborators with write access can ask me to push changes. Here is the change instead.',
     needsWriteAccess: 'Only collaborators with write access can use this command.',
+    optionNotFound: (example) =>
+      `I could not tell which option to apply. Reply in the review thread of the finding with \`${example}\`, or comment it here followed by the finding id shown under its options, e.g. \`${example} a1b2c3d4\`.`,
     error: (detail) => `⚠️ Something went wrong: ${detail}`,
   },
   security: {
@@ -372,6 +393,14 @@ const es: Messages = {
   showFix: 'Ver el arreglo sugerido',
   fixNewFile: (path) => `Archivo nuevo ${path}`,
   humanOnly: 'Lo tiene que resolver una persona',
+  humanOptions: (count) => `${count} ${count === 1 ? 'forma' : 'formas'} de resolverlo`,
+  optionCommand: (mention, option, ref) => `${mention} aplicá la opción ${option}${ref ? ` ${ref}` : ''}`,
+  askCommand: (mention, where) => `${mention} ¿cómo resuelvo ${where ? `el hallazgo de ${where}` : 'esto'}?`,
+  humanOptionsTip: {
+    thread: (command) => `💬 Elegí una: respondé en este hilo con \`${command}\` (u otro número) y Lyzard la sube como un commit.`,
+    conversation: (command) => `💬 Elegí una: comentá \`${command}\` (u otro número) y Lyzard la sube como un commit.`,
+    ask: (command) => `💬 ¿No sabés cómo? Comentá \`${command}\` y Lyzard te sugiere formas de resolverlo.`,
+  },
   fixInDashboard: 'El arreglo también cambia otros lugares: aplicalo desde el comentario de Lyzard de este pull request.',
   fixProblem: {
     'no-answer': 'Lyzard no respondió por este hallazgo.',
@@ -453,6 +482,7 @@ const es: Messages = {
     `\`${mention} review\` vuelve a revisar el último commit. Desde la web: marcá "Volver a revisar este pull request" arriba, agregá la etiqueta \`lyzard-review\` o tocá "Revisar de nuevo" en el check de Lyzard.`,
     `\`${mention} fix ci\` analiza el CI que falla y sube un arreglo si la causa está en el código.`,
     `\`${mention} pause\` / \`${mention} resume\` pausa o reactiva las revisiones automáticas en este pull request.`,
+    `\`${mention} aplicá la opción 2\` aplica una de las formas listadas bajo un hallazgo que necesita una persona (en su hilo, o seguido del id del hallazgo acá).`,
     'Marcá una casilla de arriba para aplicar un arreglo. Agregá la etiqueta `lyzard-skip` para saltear un pull request.',
     'Configurá Lyzard con un archivo `.lyzard.yml` y reglas de revisión en `.lyzard/rules/*.md`.',
   ],
@@ -482,6 +512,8 @@ const es: Messages = {
     cannotCommitPermission:
       'Solo colaboradores con permiso de escritura pueden pedirme que suba cambios. Te dejo el cambio acá.',
     needsWriteAccess: 'Solo quienes tienen permiso de escritura en el repo pueden usar este comando.',
+    optionNotFound: (example) =>
+      `No pude saber qué opción aplicar. Respondé en el hilo de revisión del hallazgo con \`${example}\`, o comentalo acá seguido del id del hallazgo que aparece debajo de sus opciones, por ejemplo \`${example} a1b2c3d4\`.`,
     error: (detail) => `⚠️ Algo salió mal: ${detail}`,
   },
   security: {

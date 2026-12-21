@@ -366,7 +366,7 @@ export async function reviewPullRequest(context: PrJobContext, trigger: ReviewTr
 
       let fresh = result.findings;
       if (config.review.inline_comments) {
-        fresh = await postInlineComments(octokit, info, fresh, config.review.inline_min_severity, m, log);
+        fresh = await postInlineComments(octokit, info, fresh, config.review.inline_min_severity, m, log, deps.mention);
       }
 
       const resolvedCommentIds = previousFindings

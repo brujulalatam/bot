@@ -3,16 +3,18 @@ import type { StoredFinding } from '@/dashboard/state';
 import type { Octokit, PullRequestInfo } from '@/github/types';
 import { type Messages, type Severity, atLeast } from '@/i18n/messages';
 import type { Logger } from '@/core/logger';
+import { renderHumanNote } from '@/review/human-note';
 
-const FINDING_MARKER = /<!-- lyzard:finding:([a-f0-9]+) -->/;
+/** The marker of an inline finding comment; its group is the finding id. */
+export const FINDING_MARKER = /<!-- lyzard:finding:([a-f0-9]+) -->/;
 
-export function renderInlineComment(finding: StoredFinding, m: Messages): string {
+export function renderInlineComment(finding: StoredFinding, m: Messages, mention: string): string {
   const parts = [`**${m.severity[finding.severity]} · ${sanitizeModelText(finding.title)}**`, '', sanitizeModelText(finding.explanation)];
   // A GitHub suggestion only covers the commented lines: a fix that also changes other places is
   // applied from the dashboard, never half-applied from here.
   if (finding.fix && (finding.fix.edits ?? []).length > 0) parts.push('', `🔧 ${m.fixInDashboard}`);
   else if (finding.fix) parts.push('', fence(redactSecrets(finding.fix.replacement), 'suggestion'));
-  else if (finding.humanOnly) parts.push('', `🧑 **${m.humanOnly}:** ${sanitizeModelText(finding.humanOnly)}`);
+  else if (finding.humanOnly) parts.push('', renderHumanNote(finding, m, mention, 'thread'));
   parts.push('', `<sub>🦎 Lyzard</sub>`, `<!-- lyzard:finding:${finding.id} -->`);
   return parts.join('\n');
 }
@@ -26,13 +28,13 @@ interface ReviewCommentInput {
   body: string;
 }
 
-function toComment(finding: StoredFinding, m: Messages): ReviewCommentInput {
+function toComment(finding: StoredFinding, m: Messages, mention: string): ReviewCommentInput {
   return {
     path: finding.path,
     line: finding.endLine,
     side: 'RIGHT',
     ...(finding.startLine !== finding.endLine ? { start_line: finding.startLine, start_side: 'RIGHT' as const } : {}),
-    body: renderInlineComment(finding, m),
+    body: renderInlineComment(finding, m, mention),
   };
 }
 
@@ -47,6 +49,7 @@ export async function postInlineComments(
   minSeverity: Severity,
   m: Messages,
   logger: Logger,
+  mention: string,
 ): Promise<StoredFinding[]> {
   const pending = findings.filter(
     (finding) =>
@@ -63,7 +66,7 @@ export async function postInlineComments(
       pull_number: number,
       commit_id: pr.headSha,
       event: 'COMMENT',
-      comments: pending.map((finding) => toComment(finding, m)),
+      comments: pending.map((finding) => toComment(finding, m, mention)),
     });
     const { data: comments } = await octokit.rest.pulls.listCommentsForReview({
       owner,
@@ -81,7 +84,7 @@ export async function postInlineComments(
     logger.warn({ err: error }, 'batched inline review failed, posting comments individually');
     for (const finding of pending) {
       try {
-        const comment = toComment(finding, m);
+        const comment = toComment(finding, m, mention);
         const { data } = await octokit.rest.pulls.createReviewComment({
           owner,
           repo,
