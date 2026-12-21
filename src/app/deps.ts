@@ -26,7 +26,7 @@ export interface AppDeps {
   projects: ProjectReportStore;
   /** Fixes of report findings asked for from the dashboard, kept by the backend. */
   fixes: FixStore;
-  /** "At most once a day" marks of the merged branch sweep, kept by the backend. */
+  /** "At most once per interval" marks (merged branch sweep, auto-merge notices), kept by the backend. */
   throttles: ThrottleStore;
   /** Where a summary of each saved dashboard goes (the backend, for the dashboard app). */
   pulls: PullStatusStore | null;
