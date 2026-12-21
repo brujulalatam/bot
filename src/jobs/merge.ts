@@ -36,9 +36,11 @@ const READY_STATES = new Set(['clean', 'has_hooks']);
 /** Merge states worth telling the author about, once per head commit. */
 const REPORTED_STATES = new Set(['dirty', 'blocked', 'behind']);
 
-const MAX_NOTIFIED = 500;
-/** Reasons already given for a head commit ("owner/repo#n@sha:reason"), so retries stay quiet. */
-const notified = new Set<string>();
+/**
+ * How long a reason given for a head commit counts as given. The marks live in the backend
+ * (`merge-notice:owner/repo#n@sha:reason`), so retries, restarts and other workers stay quiet.
+ */
+const NOTICE_INTERVAL_MS = 30 * 24 * 60 * 60 * 1000;
 
 const defaultWait = (ms: number): Promise<void> => new Promise((resolve) => setTimeout(resolve, ms));
 
@@ -132,11 +134,15 @@ export async function autoMerge(context: PrJobContext, options: MergeOptions = {
 
   const m = messagesFor(config.language);
   const notifyOnce = async (reason: string, body: string): Promise<void> => {
-    const key = `${prKey(pr)}@${info.headSha}:${reason}`;
-    if (notified.has(key)) return;
-    if (notified.size >= MAX_NOTIFIED) notified.delete(notified.values().next().value!);
-    notified.add(key);
-    await octokit.rest.issues.createComment({ owner: pr.owner, repo: pr.repo, issue_number: pr.number, body });
+    const key = `merge-notice:${prKey(pr)}@${info.headSha}:${reason}`;
+    if (!(await deps.throttles.claim(key, NOTICE_INTERVAL_MS))) return;
+    try {
+      await octokit.rest.issues.createComment({ owner: pr.owner, repo: pr.repo, issue_number: pr.number, body });
+    } catch (error) {
+      // Not posted: a retry may say it.
+      await deps.throttles.release(key).catch(() => undefined);
+      throw error;
+    }
   };
 
   const ready = await mergeState(octokit, pr, options.wait ?? defaultWait);
