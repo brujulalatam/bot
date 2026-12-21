@@ -2,8 +2,20 @@ import type { AppDeps } from '@/app/deps';
 import { routePreferences } from '@/config/repo-config';
 import { redactSecrets, sanitizeModelText, truncate } from '@/core/text';
 import type { SearchReplaceEdit } from '@/diff/edits';
-import { type FixPartInput, type PlannedOutcome, fixablePath, orderFindings, planParts, runFixPart } from '@/fix/engine';
-import type { FixOutcome, FixOutcomeStatus, ReportFix } from '@/fix/store';
+import {
+  type FixPartInput,
+  PART_CHARS,
+  PART_MAX_FINDINGS,
+  type PlannedOutcome,
+  applyEdits,
+  changeDiff,
+  fixablePath,
+  orderFindings,
+  planParts,
+  runFixPart,
+  runOptionsPart,
+} from '@/fix/engine';
+import type { FixOption, FixOutcome, FixOutcomeStatus, ReportFix } from '@/fix/store';
 import { CommitError, WorkflowPermissionError, commitChanges } from '@/github/commit';
 import { looksBinary } from '@/github/files';
 import { loadRepoContext } from '@/github/repo-context';
@@ -93,6 +105,15 @@ function fittedDiff(diff: string, budget: number): string {
   return '';
 }
 
+/**
+ * A diff as a code block for a note, within `budget`; empty when it quotes a credential (the note is
+ * stored and shown) or has a line the dashboard would read as the end of its code block.
+ */
+function noteDiff(diff: string, budget: number): string {
+  const showable = redactSecrets(diff) === diff && !/^\s*```/m.test(diff);
+  return showable ? fittedDiff(diff, budget) : '';
+}
+
 interface HardenedWorkflow {
   finding: ProjectFinding;
   before: string;
@@ -144,10 +165,18 @@ export async function runFixJob(octokit: Octokit, deps: AppDeps, installationId:
   const record = (planned: PlannedOutcome): void => {
     const base = planned.problem ? m.fixProblem[planned.problem] : truncate(modelText(planned.note), 600);
     const note = [base, planned.detail ?? ''].filter(Boolean).join('\n\n');
+    const human = planned.status === 'human';
+    // Model text, made safe like a note; the dashboard shows it as inline Markdown.
+    const options = (human ? (planned.options ?? []) : []).flatMap((option): FixOption[] => {
+      const title = truncate(modelText(option.title), 200);
+      return title ? [{ title, detail: truncate(modelText(option.detail), 800) }] : [];
+    });
     outcomes.set(planned.findingId, {
       findingId: planned.findingId,
       status: planned.status,
       note: note.length > NOTE_LIMIT ? truncate(note, NOTE_LIMIT) : note,
+      ...(options.length > 0 ? { options } : {}),
+      ...(human && planned.change ? { change: planned.change } : {}),
     });
   };
 
@@ -223,21 +252,49 @@ export async function runFixJob(octokit: Octokit, deps: AppDeps, installationId:
       return usable;
     };
     const related = (path: string): string[] => (graph ? [...graph.loaded.graph.dependencies(path), ...graph.loaded.graph.dependents(path)] : []);
-    // Findings in files CI or the build runs on their own never go to the model (they run with the
-    // repository's secrets): a workflow gets the hardening its finding asks for, made by code and
-    // checked by parsing it; any other one is left to a person at once, at no cost.
+    const sensitive = createSensitivityCheck(context.config.routing.sensitive_paths);
+    const scope = `${repo.owner}/${repo.repo}`.toLowerCase();
+    const usages: Usage[] = [];
+    const changes: Array<{ finding: ProjectFinding; edits: SearchReplaceEdit[]; diff?: string }> = [];
+    // A pick made on the finding's outcome (one finding): an option to carry out, or a prepared change.
+    const choice = fix.scope === 'finding' ? (fix.choice ?? null) : null;
+    const chosen = choice?.kind === 'option' ? choice : null;
+
+    if (choice?.kind === 'apply') {
+      // No model: the edits a person read as a diff, committed only if they still give that diff.
+      for (const finding of present) {
+        const before = new Map<string, string>();
+        for (const path of new Set(choice.edits.map((edit) => edit.path))) {
+          const text = existing.has(path) ? await read(path) : null;
+          if (text !== null) before.set(path, text);
+        }
+        const after = applyEdits(choice.edits, before);
+        if (!after || changeDiff(before, after) !== choice.diff) {
+          record({ findingId: finding.id, status: 'failed', note: '', problem: 'change-stale' });
+          continue;
+        }
+        changes.push({ finding, edits: choice.edits, diff: choice.diff });
+        record({ findingId: finding.id, status: 'fixed', note: '', problem: 'change-applied' });
+      }
+    }
+
+    // Findings in files CI or the build runs on their own never go to the model for a fix (they run
+    // with the repository's secrets): a workflow gets the hardening its finding asks for, made by code
+    // and checked by parsing it; the others get options to pick from. A picked option does go to the
+    // model, and a change it writes to those files is kept for a person to read and apply.
     const resolveTag = githubTagResolver(octokit);
     const workflowTexts = new Map<string, string>();
     const hardened: HardenedWorkflow[] = [];
     const forModel: ProjectFinding[] = [];
-    for (const finding of present) {
-      if (fixablePath(finding.path)) {
+    const forOptions: Array<{ finding: ProjectFinding; planned: PlannedOutcome }> = [];
+    for (const finding of choice?.kind === 'apply' ? [] : present) {
+      if (chosen || fixablePath(finding.path)) {
         forModel.push(finding);
         continue;
       }
       const wanted = isWorkflowFile(finding.path) ? hardeningFor([finding.title, finding.explanation, finding.recommendation].join('\n')) : null;
       if (!wanted) {
-        record({ findingId: finding.id, status: 'human', note: '', problem: 'ci-finding' });
+        forOptions.push({ finding, planned: { findingId: finding.id, status: 'human', note: '', problem: 'ci-finding' } });
         continue;
       }
       const before = workflowTexts.get(finding.path) ?? (await read(finding.path));
@@ -250,29 +307,67 @@ export async function runFixJob(octokit: Octokit, deps: AppDeps, installationId:
         result = await hardenWorkflow(before, wanted, resolveTag);
       } catch (error) {
         log.warn({ err: error, finding: finding.id }, 'could not harden a workflow');
-        record({ findingId: finding.id, status: 'human', note: '', problem: 'ci-finding' });
+        forOptions.push({ finding, planned: { findingId: finding.id, status: 'human', note: '', problem: 'ci-finding' } });
         continue;
       }
       const summary = hardeningSummary(m, result);
       if (result.content === before) {
-        record({ findingId: finding.id, status: 'human', note: '', detail: summary });
+        forOptions.push({ finding, planned: { findingId: finding.id, status: 'human', note: '', detail: summary } });
         continue;
       }
       workflowTexts.set(finding.path, result.content);
       record({ findingId: finding.id, status: 'fixed', note: '', detail: summary });
       hardened.push({ finding, before, after: result.content, summary });
     }
-    update({ outcomes: ordered() });
+
+    // Options for the findings left to a person: the model proposes, and writes nothing.
+    for (let start = 0; start < forOptions.length; start += PART_MAX_FINDINGS) {
+      const batch = forOptions.slice(start, start + PART_MAX_FINDINGS);
+      const shown = new Map<string, string>();
+      let chars = 0;
+      for (const { finding } of batch) {
+        const text = shown.has(finding.path) ? null : await read(finding.path);
+        if (text === null || chars + text.length > PART_CHARS) continue;
+        shown.set(finding.path, text);
+        chars += text.length;
+      }
+      let offered = new Map<string, FixOption[]>();
+      try {
+        const input: FixPartInput = {
+          repository: `${repo.owner}/${repo.repo}`,
+          branch: report.branch,
+          headSha,
+          reviewedSha: report.sha,
+          findings: batch.map((item) => item.finding),
+          files: shown,
+          tree: [...existing],
+          rules: context.rules,
+          docs: context.docs,
+          language: fix.language,
+        };
+        const { result: run, usage } = await deps.router.run(
+          scope,
+          { task: 'chat', changeRequest: false, writesCode: false, files: shown.size, codeFiles: shown.size, changedLines: 0, sensitiveFiles: 0, contextChars: chars },
+          routePreferences(context.config, 'chat'),
+          { attempt: (route) => runOptionsPart(deps.llm, input, route), usageOf: (answer) => answer.usage, check: () => null },
+        );
+        usages.push(usage);
+        offered = run.options;
+      } catch (error) {
+        log.warn({ err: error }, 'could not get options for findings left to a person');
+      }
+      for (const { planned } of batch) {
+        const options = offered.get(planned.findingId) ?? [];
+        record({ ...planned, ...(options.length > 0 ? { options, problem: planned.problem === 'ci-finding' ? 'ci-options' : planned.problem } : {}) });
+      }
+    }
+    update({ outcomes: ordered(), ...(usages.length > 0 ? { usage: sumUsage(usages) } : {}) });
 
     const { parts, tooLarge } = planParts(forModel, (path) => blobs.get(path)?.size ?? 0, related);
     tooLarge.forEach((finding) => record({ findingId: finding.id, status: 'failed', note: '', problem: 'too-large' }));
     update({ outcomes: ordered() });
 
-    const sensitive = createSensitivityCheck(context.config.routing.sensitive_paths);
-    const scope = `${repo.owner}/${repo.repo}`.toLowerCase();
     let working = new Map<string, string>();
-    const usages: Usage[] = [];
-    const changes: Array<{ finding: ProjectFinding; edits: SearchReplaceEdit[] }> = [];
     for (const [index, part] of parts.entries()) {
       update({ progress: { part: index + 1, parts: parts.length } });
       const shown = new Map<string, string>();
@@ -298,6 +393,7 @@ export async function runFixJob(octokit: Octokit, deps: AppDeps, installationId:
         rules: context.rules,
         docs: context.docs,
         language: fix.language,
+        chosen: chosen ? { findingId: readable[0]!.id, title: chosen.title, detail: chosen.detail } : null,
       };
       const before = working;
       const { result: run, usage } = await deps.router.run(
@@ -338,7 +434,7 @@ export async function runFixJob(octokit: Octokit, deps: AppDeps, installationId:
     // What the fix branch holds once earlier commits land, for the files a lockfile depends on.
     const onBranch = new Map<string, string>();
     const contentAt = async (path: string): Promise<string | null> => onBranch.get(path) ?? (existing.has(path) ? await read(path) : null);
-    for (const { finding, edits } of changes) {
+    for (const { finding, edits, diff } of changes) {
       const fileChanges = editsToChanges(edits);
       // A dependency version change goes out with its lockfile, or not at all: alone it breaks installs.
       const locks = await lockfileUpdates(fileChanges, contentAt);
@@ -359,7 +455,9 @@ export async function runFixJob(octokit: Octokit, deps: AppDeps, installationId:
       } catch (error) {
         if (!(error instanceof CommitError)) throw error;
         log.warn({ err: error, finding: finding.id }, 'could not commit a fix');
-        record({ findingId: finding.id, status: 'failed', note: '', problem: 'commit-failed' });
+        // An applied change to a workflow, refused for the missing permission: a person applies it.
+        if (error instanceof WorkflowPermissionError && diff) record({ findingId: finding.id, status: 'human', note: '', problem: 'workflows-permission', detail: noteDiff(diff, NOTE_LIMIT - m.fixProblem['workflows-permission'].length - 2) });
+        else record({ findingId: finding.id, status: 'failed', note: '', problem: 'commit-failed' });
       }
     }
     for (const item of hardened) {
@@ -376,12 +474,8 @@ export async function runFixJob(octokit: Octokit, deps: AppDeps, installationId:
         }
         // Without the permission, the change is still made: a person applies it.
         const head = `${item.summary}\n\n${m.hardening.applyByHand}\n\n`;
-        const budget = NOTE_LIMIT - m.fixProblem['workflows-permission'].length - 2 - head.length;
         const diff = unifiedDiff(item.finding.path, item.before, item.after);
-        // Not a diff that quotes a credential from the workflow (the note is stored and shown), nor
-        // one with a line the dashboard would read as the end of its code block.
-        const showable = diff !== null && redactSecrets(diff) === diff && !/^\s*```/m.test(diff);
-        const block = showable ? fittedDiff(diff, budget) : '';
+        const block = diff ? noteDiff(diff, NOTE_LIMIT - m.fixProblem['workflows-permission'].length - 2 - head.length) : '';
         record({ findingId: item.finding.id, status: 'human', note: '', problem: 'workflows-permission', detail: block ? `${head}${block}` : item.summary });
       }
     }

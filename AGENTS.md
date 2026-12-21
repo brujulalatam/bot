@@ -38,7 +38,9 @@ README.md for features and setup.
   registry only, no user config, no worker secrets); used by report fixes and the `update lockfile` command.
   `workflow-hardening.ts`: the only CI change Lyzard makes, by code and never by the model (permissions read-only,
   actions pinned to the commit of their tag, `persist-credentials: false`), accepted only if `verifyHardening` finds
-  nothing else changed in the parsed workflow.
+  nothing else changed in the parsed workflow. Every other change to a CI or build file is a `PreparedChange` (see
+  `prepareChange` in `src/fix/engine.ts`): kept with its diff, committed only by a person's "apply" pick and only if
+  the stored edits still give the stored diff on the branch (`changeDiff`).
 - `src/dashboard/` — the single dashboard comment: render, signed state, checkbox actions, store (records on the
   ledger, writes the comment, then sends a `PullStatus` summary to the backend).
 - `src/github/` — thin Octokit helpers (files, commits via the Git Data API, checks, threads) and `github-app.ts`

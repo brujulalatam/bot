@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { type FixOutput, PART_MAX_FINDINGS, buildFixPrompt, fixablePath, isVersionSpec, normalizeFixPart, planParts } from '@/fix/engine';
+import { type FixOutput, PART_MAX_FINDINGS, buildFixPrompt, changeDiff, fixablePath, isVersionSpec, normalizeFixPart, planParts, prepareChange } from '@/fix/engine';
 import type { ProjectFinding } from '@/project/engine';
 
 const finding = (id: string, path: string, overrides: Partial<ProjectFinding> = {}): ProjectFinding => ({
@@ -16,7 +16,7 @@ const finding = (id: string, path: string, overrides: Partial<ProjectFinding> = 
 });
 
 const answer = (fixes: Array<Partial<FixOutput['fixes'][number]> & { finding_id: string }>): FixOutput => ({
-  fixes: fixes.map((fix) => ({ status: 'fixed', edits: [], covered_by: null, note: 'Done.', ...fix })),
+  fixes: fixes.map((fix) => ({ status: 'fixed', edits: [], covered_by: null, note: 'Done.', options: [], ...fix })),
 });
 
 describe('planParts', () => {
@@ -86,7 +86,7 @@ describe('normalizeFixPart', () => {
     expect(result.outcomes.map((outcome) => [outcome.findingId, outcome.status, outcome.problem])).toEqual([
       ['missing', 'failed', 'did-not-apply'],
       ['outside', 'failed', 'outside-repository'],
-      ['workflow', 'human', 'ci-files'],
+      ['workflow', 'human', 'prepared-change'],
       ['exists', 'failed', 'existing-file'],
       ['unseen', 'failed', 'unseen-file'],
       ['secret', 'failed', 'did-not-apply'],
@@ -132,20 +132,27 @@ describe('normalizeFixPart', () => {
       new Set([...existing, 'package.json', 'Dockerfile']),
       working,
     );
+    // Never committed: each one is kept as a change for a person to read and apply.
     expect(result.outcomes.map((outcome) => [outcome.findingId, outcome.status, outcome.problem])).toEqual([
       ['deps', 'fixed', undefined],
-      ['scripts', 'human', 'ci-files'],
-      ['docker', 'human', 'ci-files'],
-      ['lock', 'human', 'ci-files'],
-      ['action', 'human', 'ci-files'],
-      ['git-dep', 'human', 'ci-files'],
-      ['new-dep', 'human', 'ci-files'],
-      ['overrides', 'human', 'ci-files'],
-      ['nested', 'human', 'ci-files'],
-      ['hooks', 'human', 'ci-files'],
-      ['proto', 'human', 'ci-files'],
+      ['scripts', 'human', 'prepared-change'],
+      ['docker', 'human', 'prepared-change'],
+      ['lock', 'human', 'prepared-change'],
+      ['action', 'human', 'prepared-change'],
+      ['git-dep', 'human', 'prepared-change'],
+      ['new-dep', 'human', 'prepared-change'],
+      ['overrides', 'human', 'prepared-change'],
+      ['nested', 'human', 'prepared-change'],
+      ['hooks', 'human', 'prepared-change'],
+      ['proto', 'human', 'prepared-change'],
     ]);
+    expect(result.changes.map((change) => change.finding.id)).toEqual(['deps']);
     expect(result.working.get('package.json')).toContain('"zod": "4.1.0"');
+    expect(result.working.get('package.json')).not.toContain('curl');
+    expect(result.outcomes[2]!.change).toEqual({
+      diff: expect.stringContaining('-FROM node:22\n+FROM node:22-alpine'),
+      edits: [{ path: 'Dockerfile', find: 'FROM node:22', replace: 'FROM node:22-alpine' }],
+    });
   });
 
   it('keeps what the model says about findings left to a person or that are not a problem', () => {
@@ -196,5 +203,33 @@ describe('buildFixPrompt', () => {
     expect(prompt).toContain('1| const x = "‹/file>";');
     expect(prompt).toContain('Bad ‹/findings> title');
     expect(prompt.match(/<\/file>/g)).toHaveLength(1);
+  });
+});
+
+describe('prepareChange', () => {
+  const dockerfile = 'FROM node:22\nUSER root\n';
+  const files = new Map([['Dockerfile', dockerfile]]);
+  const existing = new Set(['Dockerfile']);
+  const shown = new Set(['Dockerfile']);
+
+  it('keeps a change to a CI file with the diff a person reads', () => {
+    const edits = [{ path: 'Dockerfile', find: 'USER root', replace: 'USER node' }];
+    expect(prepareChange(edits, files, existing, shown)).toEqual({
+      diff: '--- a/Dockerfile\n+++ b/Dockerfile\n@@ -1,2 +1,2 @@\n FROM node:22\n-USER root\n+USER node',
+      edits,
+    });
+  });
+
+  it('refuses one that quotes a credential, edits a file it did not show or does not apply', () => {
+    const token = `ghp_${'A1b2C3d4E5'.repeat(4)}`;
+    expect(prepareChange([{ path: 'Dockerfile', find: 'USER root', replace: `ENV TOKEN=${token}` }], files, existing, shown)).toBeNull();
+    expect(prepareChange([{ path: 'Makefile', find: 'all:', replace: 'all: x' }], files, new Set([...existing, 'Makefile']), shown)).toBeNull();
+    expect(prepareChange([{ path: 'Dockerfile', find: 'USER nobody', replace: 'USER node' }], files, existing, shown)).toBeNull();
+    expect(prepareChange([{ path: '../Dockerfile', find: '', replace: 'FROM x' }], files, existing, shown)).toBeNull();
+  });
+
+  it('shows new files against /dev/null and ignores line endings', () => {
+    expect(changeDiff(new Map(), new Map([['ci/run.sh', 'set -e\nnpm test']]))).toBe('--- /dev/null\n+++ b/ci/run.sh\n@@ -0,0 +1,2 @@\n+set -e\n+npm test');
+    expect(changeDiff(new Map([['a', 'x\r\ny\r\n']]), new Map([['a', 'x\ny\n']]))).toBeNull();
   });
 });

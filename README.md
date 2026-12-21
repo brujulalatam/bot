@@ -256,9 +256,17 @@ every key. Lyzard never reads its configuration from the pull request itself.
   dependencies from URLs, git or files; anything else (another package manager's lockfile, a private
   registry) leaves the change to a person. `@lyzard update lockfile` does the same on a pull request
   whose dependency change left its lockfile behind.
-- Findings in files CI or the build runs on their own never reach the model, and cost nothing: they are
-  left to a person at once, except GitHub Actions workflows, which Lyzard hardens by code when the
-  finding asks for it. It adds `permissions: contents: read` (not when the workflow looks like it
+- Findings in files CI or the build runs on their own never get a fix from the model: Lyzard never commits
+  a change to them on its own, since the fix branch's checks run with the repository's secrets. GitHub
+  Actions workflows are hardened by code when the finding asks for it (below); the others are left to a
+  person with two or three options from one model call that writes nothing.
+- A finding left to a person comes with up to three options on the report page. Picking one starts a fix
+  of that finding with the option as the instruction. A change it makes to ordinary files is committed
+  as usual. A change to files CI or the build run on their own is never committed: it is kept, with its
+  diff, for a person to read. "Apply this change" then commits exactly those edits, without the model,
+  and only if they still give the diff that was read on the branch; otherwise nothing is committed and
+  the option can be picked again. The model's own edits to those files, in any fix, are kept the same way.
+- Workflow hardening: Lyzard hardens a workflow by code when the finding asks for it. It adds `permissions: contents: read` (not when the workflow looks like it
   writes or already declares permissions), pins each action used by tag to that tag's commit (resolved
   through the GitHub API, the tag kept in a comment; branches like `@stable` stay, since some actions
   read their ref), and sets `persist-credentials: false` on checkouts. The workflow is parsed before
