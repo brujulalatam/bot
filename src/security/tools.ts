@@ -612,13 +612,13 @@ const trivy: CodeScanner = {
   async scan(context, targets) {
     const { workspace } = context;
     const report = outFile(workspace, 'trivy.sarif');
-    // --skip-check-update: the checks embedded in the pinned binary; nothing is downloaded at scan time.
+    // --skip-check-update: the checks embedded in the pinned binary; --offline-scan: remote Terraform
+    // modules a pull request names are never fetched. Nothing is downloaded at scan time.
     const output = await context.run({
       binary: 'trivy',
       args: [
         'config', '--format', 'sarif', '--output', report, '--quiet', '--exit-code', '0', '--skip-check-update', '--skip-version-check',
-        '--disable-telemetry', '--config', '', '--ignorefile', '', '--cache-dir', join(workspace.home, 'trivy'), workspace.head,
-      ],
+        '--disable-telemetry', '--offline-scan', '--config', '', '--ignorefile', '', '--cache-dir', join(workspace.home, 'trivy'), workspace.head,
       cwd: workspace.home,
       timeoutMs: context.timeoutMs,
       env: scannerEnv(workspace.home),
