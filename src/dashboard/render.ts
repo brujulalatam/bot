@@ -73,10 +73,18 @@ function renderFinding(finding: StoredFinding, state: DashboardState, m: Message
   if (finding.status === 'applied' && finding.appliedSha) {
     parts.push('', m.appliedFinding(shortSha(finding.appliedSha)));
   } else if (finding.fix) {
-    const body = [sanitizeModelText(finding.fix.description), '', fence(redactSecrets(fixDiff(finding.fix.original, finding.fix.replacement)), 'diff')]
-      .filter((part) => part !== '')
-      .join('\n\n');
+    const diffs: string[] = [];
+    if (finding.fix.original !== finding.fix.replacement) {
+      diffs.push(fence(redactSecrets(fixDiff(finding.fix.original, finding.fix.replacement)), 'diff'));
+    }
+    for (const edit of finding.fix.edits ?? []) {
+      const where = edit.find === '' ? m.fixNewFile(codeSpan(edit.path)) : codeSpan(edit.path);
+      diffs.push(`${where}\n\n${fence(redactSecrets(fixDiff(edit.find, edit.replace)), 'diff')}`);
+    }
+    const body = [sanitizeModelText(finding.fix.description), ...diffs].filter((part) => part !== '').join('\n\n');
     parts.push('', details(m.showFix, body), '', actionLine(state, actionId({ kind: 'fix', findingId: finding.id }), m.actionApplyFix, m));
+  } else if (finding.humanOnly) {
+    parts.push('', `🧑 **${m.humanOnly}:** ${sanitizeModelText(finding.humanOnly)}`);
   }
   return parts.join('\n');
 }

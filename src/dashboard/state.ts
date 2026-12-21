@@ -9,6 +9,8 @@ export interface StoredFix {
   original: string;
   replacement: string;
   description: string;
+  /** Other changes the fix needs, applied after the replacement (other places, other files, new files). */
+  edits?: SearchReplaceEdit[];
 }
 
 export interface StoredFinding {
@@ -21,6 +23,8 @@ export interface StoredFinding {
   title: string;
   explanation: string;
   fix: StoredFix | null;
+  /** Why there is no fix: a change only a person can make. */
+  humanOnly?: string;
   /** Whether the range is inside the diff (GitHub only accepts inline comments there). */
   inDiff: boolean;
   inlineCommentId: number | null;

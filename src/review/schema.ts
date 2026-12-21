@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { EditSchema } from '@/ci/engine';
 
 export const ReviewOutputSchema = z.object({
   summary: z.string().describe('2-4 sentences: what the pull request does and its main risk, if any.'),
@@ -33,10 +34,17 @@ export const ReviewOutputSchema = z.object({
         .object({
           replacement: z
             .string()
-            .describe('Complete replacement for lines start_line..end_line, with original indentation.'),
+            .describe('Complete replacement for lines start_line..end_line, with original indentation; the same lines when only other places change.'),
+          edits: z
+            .array(EditSchema)
+            .describe('Other changes the fix needs, applied after the replacement: other places in this file, other files you were given in full, or new files. Empty when the replacement is the whole fix.'),
           description: z.string().describe('One sentence describing the fix.'),
         })
         .nullable(),
+      human_only: z
+        .string()
+        .nullable()
+        .describe('Only when fix is null: one sentence on why only a person can make this change. Null when there is a fix.'),
       scanner_refs: z
         .array(z.string())
         .describe('Ids (S1, S2…) of the <security_scan> results this finding confirms; empty when it confirms none.'),

@@ -1,7 +1,9 @@
 import { createHash } from 'node:crypto';
+import { restoreEdit, validateEdits } from '@/ci/engine';
 import type { RepoConfig } from '@/config/repo-config';
 import { containsSecret, defuseTags, promptAttribute, restoreAttribute, restoreTags } from '@/core/text';
-import type { CheckResult, StoredFinding } from '@/dashboard/state';
+import type { CheckResult, StoredFinding, StoredFix } from '@/dashboard/state';
+import { applyLineFix } from '@/diff/edits';
 import { isRangeCommentable } from '@/diff/patch';
 import type { ContextDoc } from '@/github/repo-context';
 import { LANGUAGE_NAMES, type Language, type Severity, type Verdict, atLeast, SEVERITY_RANK } from '@/i18n/messages';
@@ -71,7 +73,9 @@ export interface ReviewResult {
   usage: Usage;
 }
 
-const MAX_FIX_CHARS = 6_000;
+/** A fix's replacement and edits together, in characters: they are kept in the dashboard comment. */
+const MAX_FIX_CHARS = 12_000;
+const MAX_FIX_EDITS = 12;
 /** Most scanner results shown to Claude; the rest are counted on the dashboard. */
 const MAX_SCAN_HITS = 60;
 
@@ -155,6 +159,41 @@ function findingId(path: string, title: string, line: number, headSha: string): 
   return createHash('sha1').update(`${path}\n${title}\n${line}\n${headSha}`).digest('hex').slice(0, 8);
 }
 
+/** A path inside the repository: relative, without `..` segments, backslashes or the .git folder. */
+function safeEditPath(path: string): boolean {
+  return path !== '' && !path.startsWith('/') && !path.includes('\\') && !path.split('/').some((part) => part === '..' || part === '') && !/^\.git(\/|$)/.test(path);
+}
+
+/**
+ * A fix Claude proposed, kept only if it applies cleanly to the files it saw: the replacement of the
+ * reported lines, then every edit in order (a dry run, as for CI fixes), within size limits. New code
+ * shaped like a credential is never kept. A fix that changes nothing is no fix.
+ */
+function normalizeFix(
+  context: PreparedContext,
+  path: string,
+  startLine: number,
+  endLine: number,
+  raw: NonNullable<ReviewOutput['findings'][number]['fix']>,
+): StoredFix | null {
+  const replacement = restoreTags(raw.replacement);
+  const edits = raw.edits.map(restoreEdit);
+  const size = edits.reduce((total, edit) => total + edit.find.length + edit.replace.length, replacement.length);
+  if (size > MAX_FIX_CHARS || edits.length > MAX_FIX_EDITS || !edits.every((edit) => safeEditPath(edit.path))) return null;
+  const original = originalLines(context, path, startLine, endLine);
+  if (original === null || containsSecret(replacement) || edits.some((edit) => containsSecret(edit.replace))) return null;
+  if (original === replacement && edits.length === 0) return null;
+  const files = new Map(context.contents);
+  const current = files.get(path);
+  if (current !== undefined) {
+    const applied = applyLineFix(current, { startLine, endLine, original, replacement });
+    if (!applied.ok) return null;
+    files.set(path, applied.content);
+  }
+  if (edits.length > 0 && !validateEdits(edits, files)) return null;
+  return { original, replacement, description: raw.description, ...(edits.length > 0 ? { edits } : {}) };
+}
+
 /** Text of lines start..end of the new file, from the full content or, failing that, the diff. */
 function originalLines(context: PreparedContext, path: string, start: number, end: number): string | null {
   const content = context.contents.get(path);
@@ -221,14 +260,8 @@ export function normalizeReview(
     if (usedIds.has(id)) id = findingId(raw.path, `${raw.title}#${findings.length}`, startLine, input.headSha);
     usedIds.add(id);
 
-    let fix: StoredFinding['fix'] = null;
-    if (raw.fix && raw.fix.replacement.length <= MAX_FIX_CHARS) {
-      const original = originalLines(context, raw.path, startLine, endLine);
-      const replacement = restoreTags(raw.fix.replacement);
-      if (original !== null && original !== replacement && !containsSecret(replacement)) {
-        fix = { original, replacement, description: raw.fix.description };
-      }
-    }
+    const fix = raw.fix ? normalizeFix(context, raw.path, startLine, endLine, raw.fix) : null;
+    const humanOnly = fix === null ? (raw.human_only ?? '').trim() : '';
 
     findings.push({
       id,
@@ -240,6 +273,7 @@ export function normalizeReview(
       title: raw.title,
       explanation: raw.explanation,
       fix,
+      ...(humanOnly ? { humanOnly } : {}),
       inDiff: isRangeCommentable(parsed, startLine, endLine),
       inlineCommentId: previous?.inlineCommentId ?? null,
       status: 'open',

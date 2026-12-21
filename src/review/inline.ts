@@ -8,7 +8,11 @@ const FINDING_MARKER = /<!-- lyzard:finding:([a-f0-9]+) -->/;
 
 export function renderInlineComment(finding: StoredFinding, m: Messages): string {
   const parts = [`**${m.severity[finding.severity]} · ${sanitizeModelText(finding.title)}**`, '', sanitizeModelText(finding.explanation)];
-  if (finding.fix) parts.push('', fence(redactSecrets(finding.fix.replacement), 'suggestion'));
+  // A GitHub suggestion only covers the commented lines: a fix that also changes other places is
+  // applied from the dashboard, never half-applied from here.
+  if (finding.fix && (finding.fix.edits ?? []).length > 0) parts.push('', `🔧 ${m.fixInDashboard}`);
+  else if (finding.fix) parts.push('', fence(redactSecrets(finding.fix.replacement), 'suggestion'));
+  else if (finding.humanOnly) parts.push('', `🧑 **${m.humanOnly}:** ${sanitizeModelText(finding.humanOnly)}`);
   parts.push('', `<sub>🦎 Lyzard</sub>`, `<!-- lyzard:finding:${finding.id} -->`);
   return parts.join('\n');
 }
