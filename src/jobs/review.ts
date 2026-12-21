@@ -130,7 +130,10 @@ async function relatedContext(
       .map((file) => ({ path: file.path, changedLines: changeAnchors(parsePatch(file.patch!)) }));
     const inPullRequest = new Set(allFiles.map((file) => file.path));
     const usages = await relatedUsages(loaded.graph, changed, inPullRequest, loaded.read);
-    const definitions = await usedDefinitions(loaded.graph, changed.map((source) => source.path), inPullRequest, loaded.read);
+    const changedText = sent
+      .flatMap((file) => (file.patch ?? '').split('\n').filter((line) => line.startsWith('+') && !line.startsWith('+++')))
+      .join('\n');
+    const definitions = await usedDefinitions(loaded.graph, changed.map((source) => source.path), inPullRequest, loaded.read, changedText);
     log.info({ graphFiles: loaded.graph.files.size, fetched: loaded.fetched, related: usages.length, used: definitions.length }, 'code graph');
     return [usedDefinitionsSection(definitions), relatedSection(usages)].filter((section) => section !== '').join('\n\n');
   } catch (error) {
