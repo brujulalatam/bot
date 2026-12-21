@@ -90,9 +90,18 @@ export async function writeWorkspaceFile(folder: string, path: string, content: 
   return true;
 }
 
+/** GitHub's 403 for a blob it will not serve because of its size (not a rate limit or a permission). */
+function tooLarge(error: unknown): boolean {
+  if (!isStatus(error, 403)) return false;
+  const { message, response } = error as { message?: string; response?: { data?: unknown } };
+  const errors = (response?.data as { errors?: Array<{ code?: string }> } | undefined)?.errors ?? [];
+  return /too large/i.test(message ?? '') || errors.some((item) => item.code === 'too_large');
+}
+
 /**
  * A file's text at a commit, up to `maxBytes` (raw format, so files over 1 MB work too). Null when
- * it does not exist, is too large, or is not a file.
+ * it does not exist, is too large, or is not a file. Any other failure (rate limits, permissions)
+ * throws, so the scan can say the file was not read.
  */
 export async function fetchRawFile(octokit: Octokit, repo: RepoRef, path: string, ref: string, maxBytes: number): Promise<string | null> {
   try {
@@ -102,7 +111,7 @@ export async function fetchRawFile(octokit: Octokit, repo: RepoRef, path: string
     if (text === null || Buffer.byteLength(text, 'utf8') > maxBytes) return null;
     return text;
   } catch (error) {
-    if (isStatus(error, 404, 403, 422)) return null;
+    if (isStatus(error, 404, 422) || tooLarge(error)) return null;
     throw error;
   }
 }
