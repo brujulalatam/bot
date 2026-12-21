@@ -45,9 +45,10 @@ const output = (overrides: Partial<ReviewOutput> = {}): ReviewOutput => ({
       fix: { replacement: '  return user?.name ?? null;', edits: [], description: 'Handle missing users.' },
       scanner_refs: [],
       human_only: null,
+      human_options: null,
     },
-    { previous_id: null, path: 'other.ts', start_line: 1, end_line: 1, severity: 'critical', category: 'bug', title: 'Not in diff', explanation: '', fix: null, scanner_refs: [], human_only: null },
-    { previous_id: null, path: 'src/user.ts', start_line: 1, end_line: 1, severity: 'nit', category: 'style', title: 'Too small', explanation: '', fix: null, scanner_refs: [], human_only: null },
+    { previous_id: null, path: 'other.ts', start_line: 1, end_line: 1, severity: 'critical', category: 'bug', title: 'Not in diff', explanation: '', fix: null, scanner_refs: [], human_only: null, human_options: null },
+    { previous_id: null, path: 'src/user.ts', start_line: 1, end_line: 1, severity: 'nit', category: 'style', title: 'Too small', explanation: '', fix: null, scanner_refs: [], human_only: null, human_options: null },
   ],
   resolved_previous_ids: [],
   checks: [{ name: 'changelog', status: 'fail', details: 'Not updated.' }],
@@ -200,6 +201,24 @@ describe('runReview', () => {
     it('says why a finding has no fix only when there is none', () => {
       expect(normalize(withFix(null, { human_only: 'Which plan users get is a product decision.' })).humanOnly).toBe('Which plan users get is a product decision.');
       expect(normalize(withFix(output().findings[0]!.fix, { human_only: 'ignored' })).humanOnly).toBeUndefined();
+    });
+
+    it('keeps up to three ways to resolve a finding that needs a person, none when it has a fix', () => {
+      const options = [
+        { title: ' Free plan only ', detail: ' Hide it for paid users. ' },
+        { title: '', detail: '' },
+        { title: '', detail: 'Ask the product owner.' },
+        { title: 'Everyone', detail: 'Show it to all users.' },
+        { title: 'Fourth', detail: 'Dropped.' },
+      ];
+      expect(normalize(withFix(null, { human_only: 'A product decision.', human_options: options })).humanOptions).toEqual([
+        { title: 'Free plan only', detail: 'Hide it for paid users.' },
+        { title: 'Ask the product owner.', detail: '' },
+        { title: 'Everyone', detail: 'Show it to all users.' },
+      ]);
+      expect(normalize(withFix(output().findings[0]!.fix, { human_only: null, human_options: options })).humanOptions).toBeUndefined();
+      expect(normalize(withFix(null, { human_only: '', human_options: options })).humanOptions).toBeUndefined();
+      expect(normalize(withFix(null, { human_only: 'A product decision.', human_options: null })).humanOptions).toBeUndefined();
     });
   });
 

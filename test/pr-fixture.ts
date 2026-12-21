@@ -21,6 +21,7 @@ export const REVIEW_OUTPUT = {
       fix: { replacement: '  return user?.name ?? null;', edits: [], description: 'Return null for unknown users.' },
       scanner_refs: [] as string[],
       human_only: null as string | null,
+      human_options: null as Array<{ title: string; detail: string }> | null,
     },
   ],
   resolved_previous_ids: [],

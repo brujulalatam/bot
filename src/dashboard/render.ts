@@ -3,6 +3,7 @@ import type { CiGroupState, DashboardState, StoredFinding } from '@/dashboard/st
 import { escapeTableCell, fence, formatTokens, redactSecrets, sanitizeModelText, shortSha } from '@/core/text';
 import { type Language, type Messages, SEVERITY_RANK, messagesFor } from '@/i18n/messages';
 import type { Usage } from '@/llm/client';
+import { renderHumanNote } from '@/review/human-note';
 
 export const DASHBOARD_MARKER = '<!-- lyzard:dashboard -->';
 
@@ -59,7 +60,7 @@ export function sortFindings(findings: StoredFinding[]): StoredFinding[] {
   );
 }
 
-function renderFinding(finding: StoredFinding, state: DashboardState, m: Messages): string {
+function renderFinding(finding: StoredFinding, state: DashboardState, m: Messages, mention: string): string {
   const parts = [
     `#### ${m.severity[finding.severity]} · ${sanitizeModelText(finding.title)}`,
     `\`${finding.path}\` · ${m.lines(finding.startLine, finding.endLine)} · _${finding.category}_`,
@@ -84,7 +85,7 @@ function renderFinding(finding: StoredFinding, state: DashboardState, m: Message
     const body = [sanitizeModelText(finding.fix.description), ...diffs].filter((part) => part !== '').join('\n\n');
     parts.push('', details(m.showFix, body), '', actionLine(state, actionId({ kind: 'fix', findingId: finding.id }), m.actionApplyFix, m));
   } else if (finding.humanOnly) {
-    parts.push('', `🧑 **${m.humanOnly}:** ${sanitizeModelText(finding.humanOnly)}`);
+    parts.push('', renderHumanNote(finding, m, mention, 'conversation'));
   }
   return parts.join('\n');
 }
@@ -124,7 +125,7 @@ function renderCiSection(state: DashboardState, options: RenderOptions, m: Messa
   return details(`<b>${m.sections.ci}</b> · ${m.ciCount(failures, codeIssues)}`, body.join('\n').trim(), true);
 }
 
-function renderReviewSection(state: DashboardState, m: Messages): string | null {
+function renderReviewSection(state: DashboardState, options: RenderOptions, m: Messages): string | null {
   const review = state.review;
   if (!review) return null;
   const open = review.findings.filter((finding) => finding.status === 'open');
@@ -137,7 +138,7 @@ function renderReviewSection(state: DashboardState, m: Messages): string | null 
   if (review.summary) body.push(sanitizeModelText(review.summary));
   const findings = sortFindings(review.findings);
   if (findings.length === 0 && !review.error) body.push(m.noFindings);
-  else body.push(findings.map((finding) => renderFinding(finding, state, m)).join('\n\n---\n\n'));
+  else body.push(findings.map((finding) => renderFinding(finding, state, m, options.mention)).join('\n\n---\n\n'));
 
   const fixable = open.filter((finding) => finding.fix !== null);
   if (fixable.length >= 2) {
@@ -200,7 +201,7 @@ export function renderDashboardBody(state: DashboardState, options: RenderOption
   if (state.configError) status.push(m.configError(sanitizeModelText(state.configError)));
   if (status.length > 0) blocks.push(status.join('\n\n'));
 
-  for (const section of [renderCiSection(state, options, m), renderReviewSection(state, m), renderSecuritySection(state, m), renderChecksSection(state, m)]) {
+  for (const section of [renderCiSection(state, options, m), renderReviewSection(state, options, m), renderSecuritySection(state, m), renderChecksSection(state, m)]) {
     if (section) blocks.push(section);
   }
   if (!state.reviewingSha) blocks.push(checkbox(actionId({ kind: 'review' }), m.actionReviewAgain));

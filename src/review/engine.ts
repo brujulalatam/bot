@@ -2,7 +2,7 @@ import { createHash } from 'node:crypto';
 import { restoreEdit, validateEdits } from '@/ci/engine';
 import type { RepoConfig } from '@/config/repo-config';
 import { containsSecret, defuseTags, promptAttribute, restoreAttribute, restoreTags } from '@/core/text';
-import type { CheckResult, StoredFinding, StoredFix } from '@/dashboard/state';
+import type { CheckResult, HumanOption, StoredFinding, StoredFix } from '@/dashboard/state';
 import { applyLineFix } from '@/diff/edits';
 import { isRangeCommentable } from '@/diff/patch';
 import type { ContextDoc } from '@/github/repo-context';
@@ -155,6 +155,19 @@ Write all human-readable text in ${LANGUAGE_NAMES[input.language]}.
   return { context: stable, prompt };
 }
 
+/** At most three options a person can pick from, without blank ones; a lone detail stands as its title. */
+export function normalizeHumanOptions(raw: Array<{ title: string; detail: string }> | null | undefined): HumanOption[] {
+  const options: HumanOption[] = [];
+  for (const option of raw ?? []) {
+    const title = (option.title ?? '').trim();
+    const detail = (option.detail ?? '').trim();
+    if (!title && !detail) continue;
+    options.push(title ? { title, detail } : { title: detail, detail: '' });
+    if (options.length === 3) break;
+  }
+  return options;
+}
+
 function findingId(path: string, title: string, line: number, headSha: string): string {
   return createHash('sha1').update(`${path}\n${title}\n${line}\n${headSha}`).digest('hex').slice(0, 8);
 }
@@ -265,6 +278,7 @@ export function normalizeReview(
 
     const fix = raw.fix ? normalizeFix(context, raw.path, startLine, endLine, raw.fix) : null;
     const humanOnly = fix === null ? (raw.human_only ?? '').trim() : '';
+    const humanOptions = humanOnly ? normalizeHumanOptions(raw.human_options) : [];
 
     findings.push({
       id,
@@ -277,6 +291,7 @@ export function normalizeReview(
       explanation: raw.explanation,
       fix,
       ...(humanOnly ? { humanOnly } : {}),
+      ...(humanOptions.length > 0 ? { humanOptions } : {}),
       inDiff: isRangeCommentable(parsed, startLine, endLine),
       inlineCommentId: previous?.inlineCommentId ?? null,
       status: 'open',

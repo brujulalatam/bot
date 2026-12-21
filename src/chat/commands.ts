@@ -4,6 +4,8 @@ export type Command =
   | { kind: 'pause' }
   | { kind: 'resume' }
   | { kind: 'fix-ci' }
+  /** Apply option `option` (from 1) of a finding that needs a person; `ref` is the finding id, or a prefix of it. */
+  | { kind: 'option'; option: number; ref?: string }
   | { kind: 'ask'; text: string };
 
 const escapeRegExp = (text: string): string => text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
@@ -34,6 +36,13 @@ export function extractMention(body: string, names: string[]): string | null {
     .trim();
 }
 
+/**
+ * "apply option 2", "option 2 a1b2c3d4", "aplicá la opción 2 a a1b2c3d4": the option number, then optionally
+ * a preposition and the finding id. A preposition needs a space after it, so "2 a1b2c3d4" keeps the whole id.
+ */
+const OPTION_COMMAND =
+  /^(?:(?:please|por favor)\s+)?(?:(?:apply|use|aplic[aá]r?|us[aá]r?)\s+)?(?:(?:the|la)\s+)?(?:option|opci[oó]n)\s+#?([1-9])(?:\s+(?:(?:to|for|on|of|in|a|al|de|del|en|para|sobre)\s+)?(?:(?:the\s+)?finding\s+|(?:el\s+)?hallazgo\s+)?#?([0-9a-f]{6,40}))?$/;
+
 export function parseCommand(request: string): Command {
   const normalized = request.trim().toLowerCase().replace(/[.!?¡¿]+$/g, '').replace(/\s+/g, ' ');
   if (normalized === '' || normalized === 'help' || normalized === 'ayuda') return { kind: 'help' };
@@ -41,5 +50,7 @@ export function parseCommand(request: string): Command {
   if (['pause', 'pausa', 'pausar', 'stop'].includes(normalized)) return { kind: 'pause' };
   if (['resume', 'reanudar', 'start', 'unpause'].includes(normalized)) return { kind: 'resume' };
   if (['fix ci', 'fix the ci', 'arreglá el ci', 'arregla el ci', 'arreglar ci'].includes(normalized)) return { kind: 'fix-ci' };
+  const option = OPTION_COMMAND.exec(normalized);
+  if (option) return { kind: 'option', option: Number(option[1]), ...(option[2] ? { ref: option[2] } : {}) };
   return { kind: 'ask', text: request.trim() };
 }

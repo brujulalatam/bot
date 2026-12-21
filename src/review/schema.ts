@@ -45,6 +45,17 @@ export const ReviewOutputSchema = z.object({
         .string()
         .nullable()
         .describe('Only when fix is null: one sentence on why only a person can make this change. Null when there is a fix.'),
+      human_options: z
+        .array(
+          z.object({
+            title: z.string().describe('The approach, under 60 characters.'),
+            detail: z.string().describe('One sentence: what to change and its trade-off.'),
+          }),
+        )
+        .nullable()
+        .describe(
+          'Only when fix is null: exactly three different ways a person could resolve it, distinct approaches each with its trade-off, best first. Null when there is a fix.',
+        ),
       scanner_refs: z
         .array(z.string())
         .describe('Ids (S1, S2…) of the <security_scan> results this finding confirms; empty when it confirms none.'),

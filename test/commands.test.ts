@@ -23,6 +23,24 @@ describe('extractMention', () => {
   });
 });
 
+describe('parseCommand: apply option', () => {
+  it('reads the option and the finding id, in English and Spanish', () => {
+    expect(parseCommand('apply option 2')).toEqual({ kind: 'option', option: 2 });
+    expect(parseCommand('Apply option 2 to A1B2C3D.')).toEqual({ kind: 'option', option: 2, ref: 'a1b2c3d' });
+    expect(parseCommand('option 3 a1b2c3d4')).toEqual({ kind: 'option', option: 3, ref: 'a1b2c3d4' });
+    expect(parseCommand('apply option 1 to finding #a1b2c3d4')).toEqual({ kind: 'option', option: 1, ref: 'a1b2c3d4' });
+    expect(parseCommand('aplicá la opción 2')).toEqual({ kind: 'option', option: 2 });
+    expect(parseCommand('aplica opcion 2 a a1b2c3d')).toEqual({ kind: 'option', option: 2, ref: 'a1b2c3d' });
+    expect(parseCommand('aplicar la opción 1 al hallazgo deadbeef')).toEqual({ kind: 'option', option: 1, ref: 'deadbeef' });
+  });
+
+  it('leaves anything else to the chat', () => {
+    for (const text of ['apply option 0', 'option 12', 'apply option 2 now', 'what is option 2?', 'option 2 abc']) {
+      expect(parseCommand(text)).toEqual({ kind: 'ask', text });
+    }
+  });
+});
+
 describe('parseCommand', () => {
   it('recognizes commands in English and Spanish', () => {
     expect(parseCommand('review')).toEqual({ kind: 'review' });

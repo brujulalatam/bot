@@ -4,6 +4,7 @@ import { type Command, parseCommand } from '@/chat/commands';
 import { routePreferences } from '@/config/repo-config';
 import { fence, redactSecrets, sanitizeModelText, truncate } from '@/core/text';
 import type { SearchReplaceEdit } from '@/diff/edits';
+import type { HumanOption, StoredFinding } from '@/dashboard/state';
 import { loadDashboard, saveDashboard } from '@/dashboard/store';
 import { editsToChanges } from '@/fixes/changes';
 import { CommitError, commitChanges } from '@/github/commit';
@@ -14,6 +15,7 @@ import { type PullRequestInfo, fetchPullRequest } from '@/github/types';
 import { type Messages, messagesFor } from '@/i18n/messages';
 import { describeLlmError } from '@/llm/client';
 import { prepareDiffContext } from '@/review/context';
+import { FINDING_MARKER } from '@/review/inline';
 import { analyzeCiFailures } from '@/jobs/ci';
 import { collectSourceFiles, reviewPullRequest } from '@/jobs/review';
 import { createSensitivityCheck, diffStats, looksLikeChangeRequest } from '@/routing/signals';
@@ -93,16 +95,30 @@ async function loadThread(context: PrJobContext, mention: Mention): Promise<Chat
   return { path: mention.path, line: mention.line ?? null, diffHunk: mention.diffHunk ?? '', comments: thread };
 }
 
-async function answer(context: PrJobContext, mention: Mention, info: PullRequestInfo, writer: boolean, m: Messages): Promise<void> {
+/** A request Lyzard builds for the person (an option they picked): its text and the file it is about. */
+interface BuiltRequest {
+  text: string;
+  path: string;
+}
+
+async function answer(
+  context: PrJobContext,
+  mention: Mention,
+  info: PullRequestInfo,
+  writer: boolean,
+  m: Messages,
+  built?: BuiltRequest,
+): Promise<void> {
   const { octokit, pr, deps } = context;
   const { config } = await loadRepoContext(octokit, pr, info.defaultBranch);
   const files = await collectSourceFiles(octokit, info, config);
   const diff = prepareDiffContext(files, CHAT_DIFF_BUDGET);
 
   const extraFiles = new Map<string, string>();
-  if (mention.path && !diff.contents.has(mention.path)) {
-    const content = await getFileText(octokit, pr, mention.path, info.headSha);
-    if (content !== null && !looksBinary(content) && content.length <= 150_000) extraFiles.set(mention.path, content);
+  const path = built?.path ?? mention.path;
+  if (path && !diff.contents.has(path)) {
+    const content = await getFileText(octokit, pr, path, info.headSha);
+    if (content !== null && !looksBinary(content) && content.length <= 150_000) extraFiles.set(path, content);
   }
   const dashboard = await loadDashboard(dashboardContext(context));
   const canCommit = writer && info.sameRepo;
@@ -114,12 +130,13 @@ async function answer(context: PrJobContext, mention: Mention, info: PullRequest
     extraFiles,
     thread: await loadThread(context, mention),
     findings: dashboard.state.review?.findings ?? [],
-    request: { author: mention.author, text: mention.request },
+    request: { author: mention.author, text: built?.text ?? mention.request },
     canCommit,
     language: config.language,
   };
   const stats = diffStats(files, createSensitivityCheck(config.routing.sensitive_paths));
-  const changeRequest = looksLikeChangeRequest(mention.request);
+  // A picked option is a change by definition, whatever its words.
+  const changeRequest = built !== undefined || looksLikeChangeRequest(mention.request);
   const { result } = await deps.router.run(
     repositoryScope(context),
     {
@@ -160,6 +177,76 @@ async function answer(context: PrJobContext, mention: Mention, info: PullRequest
     parts.push(info.sameRepo ? m.replies.cannotCommitPermission : m.replies.cannotCommitFork, editsAsMarkdown(result.edits));
   }
   await reply(context, mention, parts.join('\n\n'));
+}
+
+/**
+ * The finding an `apply option` command points at, among those that list options: by id (or a unique prefix of
+ * it) when the command names one; otherwise the finding of the review thread it was posted in; otherwise the
+ * only open one, if there is a single one.
+ */
+export function findOptionFinding(
+  findings: StoredFinding[],
+  where: { ref?: string; threadRootId?: number | null },
+): StoredFinding | null {
+  const withOptions = findings.filter((finding) => (finding.humanOptions ?? []).length > 0);
+  if (where.ref) {
+    const matches = withOptions.filter((finding) => finding.id.startsWith(where.ref!));
+    return matches.length === 1 ? matches[0]! : null;
+  }
+  if (where.threadRootId !== undefined && where.threadRootId !== null) {
+    return withOptions.find((finding) => finding.inlineCommentId === where.threadRootId) ?? null;
+  }
+  const open = withOptions.filter((finding) => finding.status === 'open');
+  return open.length === 1 ? open[0]! : null;
+}
+
+/** The finding id in the marker of a review thread's first comment (a thread the state lost track of). */
+async function threadFindingId(context: PrJobContext, commentId: number): Promise<string | null> {
+  try {
+    const { data } = await context.octokit.rest.pulls.getReviewComment({ owner: context.pr.owner, repo: context.pr.repo, comment_id: commentId });
+    // Only Lyzard's own comments carry a marker that counts.
+    if (data.user?.type !== 'Bot') return null;
+    return FINDING_MARKER.exec(data.body)?.[1] ?? null;
+  } catch {
+    return null;
+  }
+}
+
+/** What the person asked for, spelled out for the chat: the finding and the option they picked. */
+export function optionRequest(finding: StoredFinding, number: number, option: HumanOption): string {
+  return [
+    `Apply option ${number} of the review finding below and push it as a commit. Change only what this option needs.`,
+    '',
+    `Finding ${finding.id}: ${finding.title}`,
+    `Where: ${finding.path}, lines ${finding.startLine}-${finding.endLine}`,
+    `Problem: ${finding.explanation}`,
+    `Why it needed a person: ${finding.humanOnly ?? ''}`,
+    `Chosen option ${number}: ${option.title}${option.detail ? `. ${option.detail}` : ''}`,
+  ].join('\n');
+}
+
+async function applyOption(
+  context: PrJobContext,
+  mention: Mention,
+  info: PullRequestInfo,
+  writer: boolean,
+  m: Messages,
+  command: { option: number; ref?: string },
+): Promise<void> {
+  const dashboard = await loadDashboard(dashboardContext(context));
+  const findings = dashboard.state.review?.findings ?? [];
+  const threadRootId = mention.kind === 'review' ? (mention.inReplyTo ?? mention.commentId) : null;
+  let finding = findOptionFinding(findings, { ...(command.ref ? { ref: command.ref } : {}), threadRootId });
+  if (!finding && !command.ref && threadRootId !== null) {
+    const id = await threadFindingId(context, threadRootId);
+    if (id) finding = findings.find((candidate) => candidate.id === id && (candidate.humanOptions ?? []).length > 0) ?? null;
+  }
+  const option = finding?.humanOptions?.[command.option - 1];
+  if (!finding || !option) {
+    await reply(context, mention, m.replies.optionNotFound(m.optionCommand(context.deps.mention, command.option)));
+    return;
+  }
+  await answer(context, mention, info, writer, m, { text: optionRequest(finding, command.option, option), path: finding.path });
 }
 
 async function setPaused(context: PrJobContext, info: PullRequestInfo, paused: boolean): Promise<void> {
@@ -215,6 +302,9 @@ export async function handleMention(context: PrJobContext, mention: Mention): Pr
         if (outcome === 'no-failures') await reply(context, mention, m.replies.noCiFailures);
         return;
       }
+      case 'option':
+        await applyOption(context, mention, info, writer, m, command);
+        return;
       case 'ask':
         await answer(context, mention, info, writer, m);
         return;

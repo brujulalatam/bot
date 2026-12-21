@@ -13,6 +13,11 @@ export interface StoredFix {
   edits?: SearchReplaceEdit[];
 }
 
+export interface HumanOption {
+  title: string;
+  detail: string;
+}
+
 export interface StoredFinding {
   id: string;
   path: string;
@@ -25,6 +30,8 @@ export interface StoredFinding {
   fix: StoredFix | null;
   /** Why there is no fix: a change only a person can make. */
   humanOnly?: string;
+  /** With `humanOnly`: up to three ways to resolve it, one of which a person can ask Lyzard to apply. */
+  humanOptions?: HumanOption[];
   /** Whether the range is inside the diff (GitHub only accepts inline comments there). */
   inDiff: boolean;
   inlineCommentId: number | null;
