@@ -4,6 +4,8 @@ export type Command =
   | { kind: 'pause' }
   | { kind: 'resume' }
   | { kind: 'fix-ci' }
+  /** Regenerate package-lock.json for the pull request's package.json changes. */
+  | { kind: 'lockfile' }
   /** Apply option `option` (from 1) of a finding that needs a person; `ref` is the finding id, or a prefix of it. */
   | { kind: 'option'; option: number; ref?: string }
   | { kind: 'ask'; text: string };
@@ -50,6 +52,7 @@ export function parseCommand(request: string): Command {
   if (['pause', 'pausa', 'pausar', 'stop'].includes(normalized)) return { kind: 'pause' };
   if (['resume', 'reanudar', 'start', 'unpause'].includes(normalized)) return { kind: 'resume' };
   if (['fix ci', 'fix the ci', 'arreglá el ci', 'arregla el ci', 'arreglar ci'].includes(normalized)) return { kind: 'fix-ci' };
+  if (/^(?:update|regenerate|sync|fix|actualiz[aá]r?|regener[aá]r?|arregl[aá]r?)\s+(?:the\s+|el\s+)?(?:lockfile|lock file|package-lock(?:\.json)?)$/.test(normalized)) return { kind: 'lockfile' };
   const option = OPTION_COMMAND.exec(normalized);
   if (option) return { kind: 'option', option: Number(option[1]), ...(option[2] ? { ref: option[2] } : {}) };
   return { kind: 'ask', text: request.trim() };

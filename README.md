@@ -40,7 +40,7 @@ dashboard ───────────────┘
 | **Report fixes** | From a finished project report, send one finding or all of them to be fixed. Lyzard reads the files at the branch head (and the files they depend on), writes each fix, keeps only changes that apply, and opens a pull request against the report's branch with one commit per finding, labeled `lyzard-hold` so a person merges it after Lyzard reviews it. Findings that need a person's decision, or a change to files CI runs on their own, are listed in the pull request instead. |
 | **Dashboard** | The Brújula dashboard signs people in with GitHub (through the backend) to see the repositories where Lyzard is installed, start a project review, read its reports, send findings to be fixed, and ask for a review of any open pull request. |
 
-Commands: `@lyzard review`, `@lyzard fix ci`, `@lyzard pause`, `@lyzard resume`, `@lyzard apply option N [finding id]`, `@lyzard help`, or any
+Commands: `@lyzard review`, `@lyzard fix ci`, `@lyzard update lockfile`, `@lyzard pause`, `@lyzard resume`, `@lyzard apply option N [finding id]`, `@lyzard help`, or any
 question or request in plain language. The label `lyzard-skip` skips a PR. A reply sees the diff, the
 review thread and, from the code graph, the files the request names (`src/jobs/branches.ts` or
 `@/jobs/branches`) and the files the commented file uses definitions from, so a requested change or a
@@ -245,6 +245,14 @@ every key. Lyzard never reads its configuration from the pull request itself.
   repository's secrets), never edit a file
   Lyzard did not read or replace one that exists, and drop any change that looks like a credential. The
   pull request says the checks ran on code Lyzard wrote, so it is reviewed like an outside contribution.
+- A dependency version change goes out with its `package-lock.json`, in the same commit, or not at all
+  (alone it breaks `npm ci`). Lyzard regenerates the lockfile with `npm install --package-lock-only
+  --ignore-scripts` on a temporary copy of the two files, against the public registry, with no user
+  config and none of the worker's secrets in the environment. It only does so for npm lockfiles (v2/v3)
+  whose packages all come from `registry.npmjs.org`, for a manifest without workspaces, overrides or
+  dependencies from URLs, git or files; anything else (another package manager's lockfile, a private
+  registry) leaves the change to a person. `@lyzard update lockfile` does the same on a pull request
+  whose dependency change left its lockfile behind.
 
 ## Costs
 

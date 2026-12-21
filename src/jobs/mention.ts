@@ -8,9 +8,10 @@ import type { SearchReplaceEdit } from '@/diff/edits';
 import type { HumanOption, StoredFinding } from '@/dashboard/state';
 import { loadDashboard, saveDashboard } from '@/dashboard/store';
 import { editsToChanges } from '@/fixes/changes';
+import { isManifest, syncLockfiles } from '@/fixes/npm-lock';
 import { loadCodeGraph } from '@/github/code-graph';
 import { CommitError, commitChanges } from '@/github/commit';
-import { getFileText, looksBinary } from '@/github/files';
+import { getFileText, getLargeFileText, listPrFiles, looksBinary } from '@/github/files';
 import { hasWriteAccess } from '@/github/permissions';
 import { loadRepoContext } from '@/github/repo-context';
 import { type PullRequestInfo, fetchPullRequest } from '@/github/types';
@@ -398,6 +399,36 @@ async function setPaused(context: PrJobContext, info: PullRequestInfo, paused: b
   await saveDashboard(dashboard, handle, renderOptions(context, config, info.headSha));
 }
 
+/** `update lockfile`: regenerates the package-lock.json next to each package.json the pull request changes. */
+async function updateLockfile(context: PrJobContext, mention: Mention, info: PullRequestInfo, m: Messages): Promise<void> {
+  const { octokit, pr } = context;
+  if (!info.sameRepo) {
+    await reply(context, mention, m.replies.cannotCommitFork);
+    return;
+  }
+  const manifests = (await listPrFiles(octokit, pr)).filter((file) => file.status !== 'removed' && isManifest(file.path)).map((file) => file.path);
+  const sync = await syncLockfiles(manifests, (path) => getLargeFileText(octokit, pr, path, info.headSha));
+  if (sync.problem) {
+    await reply(context, mention, m.replies.lockfileBlocked(sanitizeModelText(sync.problem)));
+    return;
+  }
+  if (sync.checked === 0) {
+    await reply(context, mention, m.replies.lockfileNothing);
+    return;
+  }
+  if (sync.changes.length === 0) {
+    await reply(context, mention, m.replies.lockfileInSync);
+    return;
+  }
+  try {
+    const commit = await commitChanges(octokit, pr, info.headRef, sync.changes, `Update package-lock.json\n\nRequested by ${mention.author}, applied by Lyzard.`);
+    await reply(context, mention, m.replies.committed(commit.sha.slice(0, 7), commit.url));
+  } catch (error) {
+    if (!(error instanceof CommitError)) throw error;
+    await reply(context, mention, m.replies.commitFailed(error.message));
+  }
+}
+
 export async function handleMention(context: PrJobContext, mention: Mention): Promise<void> {
   const { octokit, pr, deps } = context;
   const log = deps.logger.child({ pr: `${pr.owner}/${pr.repo}#${pr.number}`, job: 'mention', author: mention.author });
@@ -445,6 +476,9 @@ export async function handleMention(context: PrJobContext, mention: Mention): Pr
       }
       case 'option':
         await applyOption(context, mention, info, writer, m, command);
+        return;
+      case 'lockfile':
+        await updateLockfile(context, mention, info, m);
         return;
       case 'ask':
         await answer(context, mention, info, writer, m);
