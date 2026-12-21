@@ -95,9 +95,12 @@ const WRITE_ACTIONS = [
   'aws-actions/configure-aws-credentials', 'azure/login', 'docker/login-action', 'marocchino/sticky-pull-request-comment',
   'thollander/actions-comment-pull-request', 'dependabot/fetch-metadata', 'cycjimmy/semantic-release-action', 'pypa/gh-action-pypi-publish',
   'dorny/', 'reviewdog/', 'mikepenz/', 'EnricoMi/', 'super-linter/', 'github/super-linter', 'LouisBrunner/checks-action', 'actions/download-artifact',
+  'actions/dependency-review-action', 'actions/delete-package-versions', 'actions/add-to-project', 'ad-m/github-push-action',
+  'mathieudutour/github-tag-action', 'rickstaa/', 'lewagon/wait-on-check-action', 'docker/build-push-action', 'sigstore/',
+  'slsa-framework/', 'tibdex/', 'JasonEtco/', 'actions-rs/',
 ];
 const WRITE_TEXT =
-  /\bgit\s+(?:push|fetch|pull|ls-remote|lfs|submodule)\b|\bgh\s+(?:pr|release|issue|api|workflow|label|repo|secret|variable)\b|\b(?:npm|pnpm|yarn|cargo|gem)\s+publish\b|\bdocker\s+push\b|--push\b|\btwine\s+upload\b|\bsecrets\.GITHUB_TOKEN\b|\bgithub\.token\b|\bid-token\b|\b(?:semantic-release|release-it|goreleaser)\b|\blerna\s+(?:publish|version)\b|\bcargo\s+release\b|\bchangeset\s+publish\b/i;
+  /\bgit\s+(?:push|fetch|pull|ls-remote|lfs|submodule)\b|\bgh\s+[a-z]|\b(?:npm|pnpm|yarn|cargo|gem)\s+publish\b|\bdocker\s+push\b|--push\b|\btwine\s+upload\b|\bsecrets\.GITHUB_TOKEN\b|\bgithub\.token\b|\bid-token\b|\b(?:semantic-release|release-it|goreleaser)\b|\blerna\s+(?:publish|version)\b|\bcargo\s+release\b|\bchangeset\s+publish\b/i;
 
 function writeSignal(text: string, uses: string[]): string | null {
   const action = uses.find((value) => WRITE_ACTIONS.some((prefix) => value.toLowerCase().startsWith(prefix.toLowerCase())));
@@ -169,6 +172,7 @@ export async function hardenWorkflow(text: string, wanted: Hardening, resolveTag
   const edits: TextEdit[] = [];
   const applied: HardeningStep[] = [];
   const skipped: HardeningSkip[] = [];
+  const pins = new Set<string>();
 
   if (wanted.pin) {
     const pinned: string[] = [];
@@ -189,6 +193,7 @@ export async function hardenWorkflow(text: string, wanted: Hardening, resolveTag
       const comment = text.slice(end, lineEnd(text, end)).trim() === '' ? ` # ${ref}` : '';
       edits.push({ at: start, remove: end - start, insert: `${quote}${owner}/${repo}${path}@${sha}${quote}${comment}` });
       pinned.push(value);
+      pins.add(`${owner}/${repo}${path}@${sha}`);
     }
     if (pinned.length > 0) applied.push({ kind: 'pinned', actions: [...new Set(pinned)] });
   }
@@ -250,18 +255,19 @@ export async function hardenWorkflow(text: string, wanted: Hardening, resolveTag
   for (const edit of [...edits].sort((a, b) => b.at - a.at)) {
     content = content.slice(0, edit.at) + edit.insert + content.slice(edit.at + edit.remove);
   }
-  if (content !== text && !verifyHardening(text, content)) return { content: text, applied: [], skipped: [...skipped, { kind: 'unparsed' }] };
+  if (content !== text && !verifyHardening(text, content, pins)) return { content: text, applied: [], skipped: [...skipped, { kind: 'unparsed' }] };
   return { content, applied, skipped };
 }
 
 type Json = null | boolean | number | string | Json[] | { [key: string]: Json };
 const isObject = (value: unknown): value is Record<string, Json> => value !== null && typeof value === 'object' && !Array.isArray(value);
 
-/** `before`'s value when `after` is the same action pinned to a commit; otherwise `after`. */
-function unpin(before: Json | undefined, after: Json | undefined): Json | undefined {
+/** `before`'s value when `after` is the same action pinned to one of the `allowed` commits; otherwise `after`. */
+function unpin(before: Json | undefined, after: Json | undefined, allowed?: ReadonlySet<string>): Json | undefined {
   if (typeof before !== 'string' || typeof after !== 'string' || before === after) return after;
   const pinned = /^(.+)@([0-9a-f]{40})$/.exec(after);
   const original = /^(.+)@(?![0-9a-f]{40}$)([^@]+)$/.exec(before);
+  if (allowed && !allowed.has(after)) return after;
   return pinned && original && pinned[1] === original[1] ? before : after;
 }
 
@@ -271,7 +277,7 @@ function unpin(before: Json | undefined, after: Json | undefined): Json | undefi
  * action, and `persist-credentials: false` on checkout steps that did not set it. It undoes exactly
  * those on the parsed `after` and requires the rest to be identical, so no other change gets through.
  */
-export function verifyHardening(before: string, after: string): boolean {
+export function verifyHardening(before: string, after: string, allowedPins?: ReadonlySet<string>): boolean {
   let was: Json;
   let now: Json;
   try {
@@ -292,14 +298,14 @@ export function verifyHardening(before: string, after: string): boolean {
     for (const [id, job] of Object.entries(jobsAfter)) {
       const jobBefore = jobsBefore[id];
       if (!isObject(job) || !isObject(jobBefore)) continue;
-      if ('uses' in job) job.uses = unpin(jobBefore.uses, job.uses) ?? null;
+      if ('uses' in job) job.uses = unpin(jobBefore.uses, job.uses, allowedPins) ?? null;
       const steps = job.steps;
       const stepsBefore = jobBefore.steps;
       if (!Array.isArray(steps) || !Array.isArray(stepsBefore) || steps.length !== stepsBefore.length) continue;
       steps.forEach((step, index) => {
         const stepBefore = stepsBefore[index];
         if (!isObject(step) || !isObject(stepBefore)) return;
-        if ('uses' in step) step.uses = unpin(stepBefore.uses, step.uses) ?? null;
+        if ('uses' in step) step.uses = unpin(stepBefore.uses, step.uses, allowedPins) ?? null;
         const withAfter = step.with;
         const withBefore = stepBefore.with;
         const checkout = typeof step.uses === 'string' && /^actions\/checkout@/i.test(step.uses);
