@@ -311,7 +311,18 @@ async function applyOption(
 
   const chosen = { option: command.option, by: mention.author, state: 'running' as const, sha: null, at: new Date().toISOString() };
   finding.chosenOption = chosen;
-  await show();
+  try {
+    await show();
+  } catch (error) {
+    // Nothing ran yet: take the pick back so a retry or a new pick is not refused.
+    delete finding.chosenOption;
+    try {
+      await show();
+    } catch (undoError) {
+      context.deps.logger.warn({ err: undoError, finding: finding.id }, 'could not undo the running pick');
+    }
+    throw error;
+  }
   const preface: string[] = [];
   if (mention.source === 'checkbox') {
     preface.push(m.replies.optionPicked(mention.author, command.option, sanitizeModelText(option.title).replace(/\s+/g, ' ').trim()));
@@ -327,10 +338,6 @@ async function applyOption(
         outcome.sha = sha;
       },
     });
-  } finally {
-    // A pick that pushed nothing (no change, an error) lets them pick again.
-    const pushed = outcome.sha;
-    finding.chosenOption = { ...chosen, state: pushed ? 'applied' : 'failed', sha: pushed };
   } finally {
     // A pick that pushed nothing (no change, an error) lets them pick again.
     const pushed = outcome.sha;
