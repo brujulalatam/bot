@@ -84,9 +84,10 @@ describe('hiddenShellcheckDirectives', () => {
   const workflow = (run: string) => `on: push\njobs:\n  a:\n    runs-on: ubuntu-latest\n    steps:\n      - run: ${run}\n`;
 
   it('finds directives only a YAML decoder reveals', () => {
-    expect(hiddenShellcheckDirectives(disarmSuppressions(workflow('"echo a\\n# shellcheck dis\\x61ble=SC2086\\nrm -rf $x/*"')))).toEqual([6]);
-    expect(hiddenShellcheckDirectives(disarmSuppressions(workflow('"# \\x73hellcheck disable=SC2086\\nrm -rf $x/*"')))).toEqual([6]);
-    expect(hiddenShellcheckDirectives(disarmSuppressions(workflow('"# shellcheck\n          disable=SC2086\\nrm -rf $x/*"')))).toEqual([6]);
+    expect(hiddenShellcheckDirectives(disarmSuppressions(workflow('"echo a\\n# shellcheck dis\\x61ble=SC2086\\nrm -rf $x/*"')))).toEqual([{ startLine: 6, endLine: 6 }]);
+    expect(hiddenShellcheckDirectives(disarmSuppressions(workflow('"# \\x73hellcheck disable=SC2086\\nrm -rf $x/*"')))).toEqual([{ startLine: 6, endLine: 6 }]);
+    // A string over several lines is reported whole, so a directive in its middle still touches the change.
+    expect(hiddenShellcheckDirectives(disarmSuppressions(workflow('"# shellcheck\n          disable=SC2086\\nrm -rf $x/*"')))).toEqual([{ startLine: 6, endLine: 7 }]);
   });
 
   it('stays quiet when the plain-text pass already neutralized it, or there is none', () => {
@@ -103,7 +104,7 @@ describe('hiddenShellcheckDirectives', () => {
     expect(disarmSuppressions(line)).toBe(line);
     expect(hiddenShellcheckDirectives(`a: "${line}"\n`)).toEqual([]);
     const many = Array.from({ length: 5_000 }, (_, index) => `k${index}: "# shellcheck dis\\x61ble=SC2086"`).join('\n');
-    expect(hiddenShellcheckDirectives(many)).toEqual(Array.from({ length: 5_000 }, (_, index) => index + 1));
+    expect(hiddenShellcheckDirectives(many)).toEqual(Array.from({ length: 5_000 }, (_, index) => ({ startLine: index + 1, endLine: index + 1 })));
     expect(Date.now() - started).toBeLessThan(3_000);
   });
 });
