@@ -256,6 +256,15 @@ every key. Lyzard never reads its configuration from the pull request itself.
   dependencies from URLs, git or files; anything else (another package manager's lockfile, a private
   registry) leaves the change to a person. `@lyzard update lockfile` does the same on a pull request
   whose dependency change left its lockfile behind.
+- Findings in files CI or the build runs on their own never reach the model, and cost nothing: they are
+  left to a person at once, except GitHub Actions workflows, which Lyzard hardens by code when the
+  finding asks for it. It adds `permissions: contents: read` (not when the workflow looks like it
+  writes or already declares permissions), pins each action used by tag to that tag's commit (resolved
+  through the GitHub API, the tag kept in a comment; branches like `@stable` stay, since some actions
+  read their ref), and sets `persist-credentials: false` on checkouts. The workflow is parsed before
+  and after: anything but those three changes and nothing is committed. Pushing a workflow needs the
+  app's **Workflows (write)** permission; without it, the finding goes to a person with the exact diff
+  to `git apply`.
 
 ## Costs
 

@@ -2,9 +2,9 @@ import type { AppDeps } from '@/app/deps';
 import { routePreferences } from '@/config/repo-config';
 import { redactSecrets, sanitizeModelText, truncate } from '@/core/text';
 import type { SearchReplaceEdit } from '@/diff/edits';
-import { type FixPartInput, type PlannedOutcome, orderFindings, planParts, runFixPart } from '@/fix/engine';
+import { type FixPartInput, type PlannedOutcome, fixablePath, orderFindings, planParts, runFixPart } from '@/fix/engine';
 import type { FixOutcome, FixOutcomeStatus, ReportFix } from '@/fix/store';
-import { CommitError, commitChanges } from '@/github/commit';
+import { CommitError, WorkflowPermissionError, commitChanges } from '@/github/commit';
 import { looksBinary } from '@/github/files';
 import { loadRepoContext } from '@/github/repo-context';
 import { type Octokit, isStatus } from '@/github/types';
@@ -14,6 +14,15 @@ import { projectGraph } from '@/jobs/project';
 import { describeLlmError, type Usage } from '@/llm/client';
 import { editsToChanges } from '@/fixes/changes';
 import { lockfileUpdates } from '@/fixes/npm-lock';
+import {
+  type HardeningResult,
+  codeBlock,
+  githubTagResolver,
+  hardenWorkflow,
+  hardeningFor,
+  isWorkflowFile,
+  unifiedDiff,
+} from '@/fixes/workflow-hardening';
 import { type ProjectFinding, sumUsage } from '@/project/engine';
 import type { ProjectReport } from '@/project/store';
 import { createSensitivityCheck } from '@/routing/signals';
@@ -44,6 +53,52 @@ const code = (text: string): string => `\`${text.replace(/[`\r\n]/g, ' ')}\``;
 
 /** Text the model wrote (titles, notes), made safe to post on GitHub. */
 const modelText = (text: string): string => sanitizeModelText(text).replace(/\s*\n\s*/g, ' ').trim();
+/** The backend keeps notes up to 2000 characters. */
+const NOTE_LIMIT = 1990;
+
+/** What Lyzard hardened in a workflow and what it left, as one line for the outcome note. */
+function hardeningSummary(m: Messages, result: HardeningResult): string {
+  const steps = result.applied.map((step) =>
+    step.kind === 'pinned' ? m.hardening.pinned(step.actions) : step.kind === 'permissions' ? m.hardening.permissions : m.hardening.persist(step.count),
+  );
+  const left = [
+    ...new Set(
+      result.skipped.map((skip) =>
+        skip.kind === 'not-a-tag'
+          ? m.hardening.notTag(skip.action)
+          : skip.kind === 'writes'
+            ? skip.change === 'permissions'
+              ? m.hardening.writes(skip.signal)
+              : m.hardening.writesPersist(skip.signal)
+            : skip.kind === 'permissions-declared'
+              ? m.hardening.declared
+              : skip.kind === 'checkout-set'
+                ? m.hardening.checkoutSet
+                : m.hardening.unparsed,
+      ),
+    ),
+  ];
+  return [steps.length > 0 ? m.hardening.done(steps) : m.hardening.nothing, left.length > 0 ? m.hardening.left(left) : '']
+    .filter(Boolean)
+    .join(' ');
+}
+
+/** A diff in a code block within `budget` characters, cut at a line with "…" when it does not fit. */
+function fittedDiff(diff: string, budget: number): string {
+  const lines = diff.split('\n');
+  for (let keep = lines.length; keep > 0; keep -= 1) {
+    const block = codeBlock(keep === lines.length ? diff : [...lines.slice(0, keep), '…'].join('\n'), 'diff');
+    if (block.length <= budget) return block;
+  }
+  return '';
+}
+
+interface HardenedWorkflow {
+  finding: ProjectFinding;
+  before: string;
+  after: string;
+  summary: string;
+}
 
 export function fixBranchName(fix: Pick<ReportFix, 'id'>): string {
   return `lyzard/fix-${fix.id.replace(/[^0-9A-Za-z-]/g, '')}`;
@@ -66,7 +121,8 @@ export function fixPullBody(m: Messages, report: ProjectReport, fix: ReportFix, 
       if (!finding) continue;
       const where = `${code(finding.path)} ${m.fixPr.line(finding.startLine, finding.endLine)}`;
       lines.push(`- ${m.severity[finding.severity]} · **${modelText(finding.title)}** · ${where}`);
-      if (outcome.note) lines.push(`  ${modelText(outcome.note)}`);
+      // The first paragraph: a diff to apply by hand stays in the dashboard.
+      if (outcome.note) lines.push(`  ${modelText(outcome.note.split('\n\n')[0]!)}`);
     }
   }
   lines.push('', m.fixPr.commits, '', '<sub>🦎 Lyzard</sub>');
@@ -86,10 +142,12 @@ export async function runFixJob(octokit: Octokit, deps: AppDeps, installationId:
   const outcomes = new Map<string, FixOutcome>();
   const ordered = (): FixOutcome[] => fix.findingIds.flatMap((id) => (outcomes.has(id) ? [outcomes.get(id)!] : []));
   const record = (planned: PlannedOutcome): void => {
+    const base = planned.problem ? m.fixProblem[planned.problem] : truncate(modelText(planned.note), 600);
+    const note = [base, planned.detail ?? ''].filter(Boolean).join('\n\n');
     outcomes.set(planned.findingId, {
       findingId: planned.findingId,
       status: planned.status,
-      note: planned.problem ? m.fixProblem[planned.problem] : truncate(modelText(planned.note), 600),
+      note: note.length > NOTE_LIMIT ? truncate(note, NOTE_LIMIT) : note,
     });
   };
 
@@ -165,7 +223,48 @@ export async function runFixJob(octokit: Octokit, deps: AppDeps, installationId:
       return usable;
     };
     const related = (path: string): string[] => (graph ? [...graph.loaded.graph.dependencies(path), ...graph.loaded.graph.dependents(path)] : []);
-    const { parts, tooLarge } = planParts(present, (path) => blobs.get(path)?.size ?? 0, related);
+    // Findings in files CI or the build runs on their own never go to the model (they run with the
+    // repository's secrets): a workflow gets the hardening its finding asks for, made by code and
+    // checked by parsing it; any other one is left to a person at once, at no cost.
+    const resolveTag = githubTagResolver(octokit);
+    const workflowTexts = new Map<string, string>();
+    const hardened: HardenedWorkflow[] = [];
+    const forModel: ProjectFinding[] = [];
+    for (const finding of present) {
+      if (fixablePath(finding.path)) {
+        forModel.push(finding);
+        continue;
+      }
+      const wanted = isWorkflowFile(finding.path) ? hardeningFor([finding.title, finding.explanation, finding.recommendation].join('\n')) : null;
+      if (!wanted) {
+        record({ findingId: finding.id, status: 'human', note: '', problem: 'ci-finding' });
+        continue;
+      }
+      const before = workflowTexts.get(finding.path) ?? (await read(finding.path));
+      if (before === null) {
+        record({ findingId: finding.id, status: 'failed', note: '', problem: 'unseen-file' });
+        continue;
+      }
+      let result: HardeningResult;
+      try {
+        result = await hardenWorkflow(before, wanted, resolveTag);
+      } catch (error) {
+        log.warn({ err: error, finding: finding.id }, 'could not harden a workflow');
+        record({ findingId: finding.id, status: 'human', note: '', problem: 'ci-finding' });
+        continue;
+      }
+      const summary = hardeningSummary(m, result);
+      if (result.content === before) {
+        record({ findingId: finding.id, status: 'human', note: '', detail: summary });
+        continue;
+      }
+      workflowTexts.set(finding.path, result.content);
+      record({ findingId: finding.id, status: 'fixed', note: '', detail: summary });
+      hardened.push({ finding, before, after: result.content, summary });
+    }
+    update({ outcomes: ordered() });
+
+    const { parts, tooLarge } = planParts(forModel, (path) => blobs.get(path)?.size ?? 0, related);
     tooLarge.forEach((finding) => record({ findingId: finding.id, status: 'failed', note: '', problem: 'too-large' }));
     update({ outcomes: ordered() });
 
@@ -227,7 +326,7 @@ export async function runFixJob(octokit: Octokit, deps: AppDeps, installationId:
       update({ usage: sumUsage(usages), outcomes: ordered() });
     }
 
-    if (changes.length === 0) {
+    if (changes.length === 0 && hardened.length === 0) {
       log.info({ outcomes: fix.outcomes.length }, 'nothing to commit');
       await finish({ status: 'done', pull: null });
       return;
@@ -261,6 +360,29 @@ export async function runFixJob(octokit: Octokit, deps: AppDeps, installationId:
         if (!(error instanceof CommitError)) throw error;
         log.warn({ err: error, finding: finding.id }, 'could not commit a fix');
         record({ findingId: finding.id, status: 'failed', note: '', problem: 'commit-failed' });
+      }
+    }
+    for (const item of hardened) {
+      const change = { path: item.finding.path, transform: () => ({ ok: true as const, content: item.after }) };
+      try {
+        await commitChanges(octokit, repo, branchName, [change], fixCommitMessage(item.finding, report));
+        committed += 1;
+      } catch (error) {
+        if (!(error instanceof CommitError)) throw error;
+        log.warn({ err: error, finding: item.finding.id }, 'could not commit a workflow hardening');
+        if (!(error instanceof WorkflowPermissionError)) {
+          record({ findingId: item.finding.id, status: 'failed', note: '', problem: 'commit-failed' });
+          continue;
+        }
+        // Without the permission, the change is still made: a person applies it.
+        const head = `${item.summary}\n\n${m.hardening.applyByHand}\n\n`;
+        const budget = NOTE_LIMIT - m.fixProblem['workflows-permission'].length - 2 - head.length;
+        const diff = unifiedDiff(item.finding.path, item.before, item.after);
+        // Not a diff that quotes a credential from the workflow (the note is stored and shown), nor
+        // one with a line the dashboard would read as the end of its code block.
+        const showable = diff !== null && redactSecrets(diff) === diff && !/^\s*```/m.test(diff);
+        const block = showable ? fittedDiff(diff, budget) : '';
+        record({ findingId: item.finding.id, status: 'human', note: '', problem: 'workflows-permission', detail: block ? `${head}${block}` : item.summary });
       }
     }
     if (committed === 0) {
