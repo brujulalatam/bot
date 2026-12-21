@@ -54,6 +54,29 @@ export async function getLargeFileText(octokit: Octokit, repo: RepoRef, path: st
   }
 }
 
+/** What a path holds at a commit or branch, for a write: its text, nothing, or an entry that is not a regular file. */
+export type PathContent = { kind: 'file'; text: string } | { kind: 'missing' } | { kind: 'other' };
+
+/**
+ * Reads a path before a write. Unlike `getFileText` it tells a missing path (404) from one it cannot edit as
+ * text (a directory, symlink or submodule), and reads files past the contents API's 1 MB limit through their blob.
+ */
+export async function readPathForWrite(octokit: Octokit, repo: RepoRef, path: string, ref: string): Promise<PathContent> {
+  try {
+    const { data } = await octokit.rest.repos.getContent({ owner: repo.owner, repo: repo.repo, path, ref });
+    // A symlink to a file answers with the target's content under the target's path.
+    if (Array.isArray(data) || data.type !== 'file' || (typeof data.path === 'string' && data.path !== path)) return { kind: 'other' };
+    if ('content' in data && data.encoding === 'base64' && (data.content !== '' || data.size === 0)) {
+      return { kind: 'file', text: Buffer.from(data.content, 'base64').toString('utf8') };
+    }
+    const { data: blob } = await octokit.rest.git.getBlob({ owner: repo.owner, repo: repo.repo, file_sha: data.sha });
+    return { kind: 'file', text: Buffer.from(blob.content, blob.encoding === 'base64' ? 'base64' : 'utf8').toString('utf8') };
+  } catch (error) {
+    if (isStatus(error, 404)) return { kind: 'missing' };
+    throw error;
+  }
+}
+
 export async function listDirectory(octokit: Octokit, repo: RepoRef, path: string, ref: string): Promise<string[]> {
   try {
     const { data } = await octokit.rest.repos.getContent({ owner: repo.owner, repo: repo.repo, path, ref });

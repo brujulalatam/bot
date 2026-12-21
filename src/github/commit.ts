@@ -1,4 +1,4 @@
-import { getFileText } from '@/github/files';
+import { readPathForWrite } from '@/github/files';
 import { type Octokit, type RepoRef, isStatus } from '@/github/types';
 import type { EditResult } from '@/diff/edits';
 
@@ -58,7 +58,10 @@ export async function commitChanges(
 
     const entries: Array<{ path: string; mode: '100644' | '100755'; type: 'blob'; content: string }> = [];
     for (const change of changes) {
-      const current = await getFileText(octokit, repo, change.path, headSha);
+      const file = await readPathForWrite(octokit, repo, change.path, headSha);
+      // Only a path that does not exist counts as missing: a create must not overwrite what Lyzard cannot read.
+      if (file.kind === 'other') throw new CommitError(`${change.path}: not a regular file Lyzard can edit (a directory, symlink or submodule)`);
+      const current = file.kind === 'file' ? file.text : null;
       const result = change.transform(current);
       if (!result.ok) throw new CommitError(`${change.path}: ${result.reason}`);
       if (result.content === current) continue;
