@@ -41,7 +41,10 @@ dashboard ───────────────┘
 | **Dashboard** | The Brújula dashboard signs people in with GitHub (through the backend) to see the repositories where Lyzard is installed, start a project review, read its reports, send findings to be fixed, and ask for a review of any open pull request. |
 
 Commands: `@lyzard review`, `@lyzard fix ci`, `@lyzard pause`, `@lyzard resume`, `@lyzard apply option N [finding id]`, `@lyzard help`, or any
-question or request in plain language. The label `lyzard-skip` skips a PR.
+question or request in plain language. The label `lyzard-skip` skips a PR. A reply sees the diff, the
+review thread and, from the code graph, the files the request names (`src/jobs/branches.ts` or
+`@/jobs/branches`) and the files the commented file uses definitions from, so a requested change or a
+picked option can also edit them.
 
 To ask for a review from GitHub's web UI without typing a command (any collaborator with write access):
 
@@ -192,8 +195,11 @@ every key. Lyzard never reads its configuration from the pull request itself.
 - **What a review reads.** Diffs first, with new-file line numbers. Then, for each changed file, the
   new version: whole when it is short, otherwise the changed code with the whole function or class
   around it, the imports, and an outline (signature and line) of everything else; files the diff already
-  shows whole are not repeated. Then the code outside the pull request that uses a definition it
-  changed (the blast radius, from the graph), with the lines that use it. After a push, an automatic
+  shows whole are not repeated. Then the definitions outside the pull request that the changed files
+  use (an interface whose members the change calls, a helper's signature: whole when short, by their
+  first line when long), and the code outside it that uses a definition it changed (the blast radius),
+  both from the graph. A review never reports that a member "may not exist" because its definition was
+  not shown: the compiler checks that. After a push, an automatic
   review sends only the files changed since the last review (a compare of the two commits) and keeps
   the findings of the others; a push that changes no file of the pull request, like merging the base
   branch, keeps the review without calling Claude. A force-push, a manual request or a failed review
