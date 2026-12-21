@@ -13,11 +13,16 @@ interface CacheFile {
 
 const safeSegment = (text: string): string => text.toLowerCase().replace(/[^a-z0-9._-]/g, '_');
 
+/** Repositories whose parsed files stay in memory; older ones are read from disk again when needed. */
+const MAX_REPOS_IN_MEMORY = 4;
+
 /**
  * Parsed symbols per git blob, kept on disk per repository. A blob SHA names exact content, so an
- * entry never goes stale: a new review downloads and parses only the files that changed.
+ * entry never goes stale: a new review downloads and parses only the files that changed. Only the
+ * repositories used last stay in memory, so a long-lived worker does not keep every one it saw.
  */
 export class SymbolCache {
+  /** Least recently used first. */
   private readonly repos = new Map<string, Map<string, FileSymbols>>();
 
   /** `root` null keeps everything in memory (tests, `LYZARD_DATA_DIR` unset). */
@@ -30,7 +35,11 @@ export class SymbolCache {
   private entries(owner: string, repo: string): Map<string, FileSymbols> {
     const key = `${owner}/${repo}`.toLowerCase();
     let entries = this.repos.get(key);
-    if (entries) return entries;
+    if (entries) {
+      this.repos.delete(key);
+      this.repos.set(key, entries);
+      return entries;
+    }
     entries = new Map();
     const file = this.file(owner, repo);
     if (file && existsSync(file)) {
@@ -42,6 +51,7 @@ export class SymbolCache {
       }
     }
     this.repos.set(key, entries);
+    while (this.repos.size > MAX_REPOS_IN_MEMORY) this.repos.delete(this.repos.keys().next().value!);
     return entries;
   }
 

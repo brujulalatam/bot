@@ -282,6 +282,14 @@ describe('SymbolCache', () => {
       rmSync(root, { recursive: true, force: true });
     }
   });
+
+  it('keeps only the repositories used last in memory', () => {
+    const parsed = symbols('a.ts', 'export function a() {\n}\n');
+    const cache = new SymbolCache(null);
+    for (let index = 0; index < 5; index += 1) cache.set('acme', `app${index}`, 'sha', parsed);
+    expect(cache.get('acme', 'app4', 'sha')).toEqual(parsed);
+    expect(cache.get('acme', 'app0', 'sha')).toBeUndefined();
+  });
 });
 
 describe('tsconfigAliases', () => {
