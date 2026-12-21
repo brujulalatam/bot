@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import type { SymbolCache } from '@/graph/cache';
 import { CodeGraph, type PathAlias } from '@/graph/graph';
 import { type FileSymbols, languageOf, parseSource } from '@/graph/parse';
@@ -62,6 +63,11 @@ export function tsconfigAliases(text: string): PathAlias[] {
   }
 }
 
+/** The SHA git gives a blob with this content. */
+function gitBlobSha(content: Buffer): string {
+  return createHash('sha1').update(`blob ${content.length}\0`).update(content).digest('hex');
+}
+
 async function mapLimit<T>(items: T[], limit: number, run: (item: T) => Promise<void>): Promise<void> {
   let next = 0;
   const workers = Array.from({ length: Math.min(limit, items.length) }, async () => {
@@ -115,11 +121,11 @@ export async function loadCodeGraph(
   }
 
   const contents = new Map<string, string>();
-  const store = (path: string, sha: string, text: string | null): void => {
+  const store = (path: string, sha: string, text: string | null, cacheable = true): void => {
     if (options.keepContents && text !== null && !looksBinary(text)) contents.set(path, text);
     const symbols = text === null || looksBinary(text) ? null : parseSource(path, text);
     if (!symbols) return;
-    cache.set(repo.owner, repo.repo, sha, symbols);
+    if (cacheable) cache.set(repo.owner, repo.repo, sha, symbols);
     files.set(path, symbols);
     shas.set(path, sha);
   };
@@ -135,7 +141,10 @@ export async function loadCodeGraph(
     const limit = totalBytes + (tree.tree.length + 16) * 2048;
     for (const entry of readTarGz(archive, (path) => bySha.has(path.slice(path.indexOf('/') + 1)), limit)) {
       const path = entry.path.slice(entry.path.indexOf('/') + 1);
-      store(path, bySha.get(path)!, entry.content.toString('utf8'));
+      const sha = bySha.get(path)!;
+      // The tarball is fetched by ref apart from the tree: after a push in between, its content is not
+      // the blob the tree named, and caching it under that SHA would poison the cache.
+      store(path, sha, entry.content.toString('utf8'), gitBlobSha(entry.content) === sha);
       fetched += 1;
     }
   } else {
