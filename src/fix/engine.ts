@@ -118,16 +118,14 @@ export function changeDiff(before: Map<string, string>, after: Map<string, strin
  * newline, and invisible or bidirectional format characters. A change a person approves by reading it
  * may not write them, or what they read would not be what is committed.
  */
+const HIDDEN = /[\p{Cc}\p{Cf}\p{Co}\p{Cs}\p{Cn}\p{Zl}\p{Zp}\p{Default_Ignorable_Code_Point}\u2800]|(?! )\p{Zs}/u;
+
+/**
+ * By Unicode category, not a list: control, format, private-use, unassigned, separators but the space,
+ * default-ignorable (variation selectors, tag characters, Hangul fillers), and the blank braille pattern.
+ */
 function hasHiddenCharacters(text: string): boolean {
-  for (const char of text) {
-    const code = char.codePointAt(0)!;
-    if ((code < 0x20 && code !== 0x09 && code !== 0x0a) || (code >= 0x7f && code <= 0x9f)) return true;
-    if (code === 0xad || code === 0x34f || code === 0x61c || code === 0x115f || code === 0x1160 || code === 0x180e || code === 0x2800 || code === 0x3164 || code === 0xfeff || code === 0xffa0) return true;
-    if ((code >= 0x180b && code <= 0x180d) || (code >= 0xfe00 && code <= 0xfe0f)) return true;
-    if ((code >= 0x200b && code <= 0x200f) || (code >= 0x2028 && code <= 0x202e) || (code >= 0x2060 && code <= 0x206f)) return true;
-    if ((code >= 0xe0000 && code <= 0xe0fff)) return true;
-  }
-  return false;
+  return HIDDEN.test(text.replace(/[\t\n]/g, ''));
 }
 
 /**
@@ -136,7 +134,7 @@ function hasHiddenCharacters(text: string): boolean {
  * the diff a person reads would hide (`hasHiddenCharacters`). Null if not.
  */
 export function applyEdits(edits: SearchReplaceEdit[], before: Map<string, string>): Map<string, string> | null {
-  if (edits.some((edit) => hasHiddenCharacters(edit.replace) || hasHiddenCharacters(edit.path) || edit.path.includes('\n'))) return null;
+  if (edits.some((edit) => edit.path.includes('\n') || [edit.path, edit.find, edit.replace].some(hasHiddenCharacters))) return null;
   if (!validateEdits(edits, before, safeRepoPath)) return null;
   const after = new Map(before);
   for (const edit of edits) {
