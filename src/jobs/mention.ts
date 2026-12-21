@@ -331,6 +331,10 @@ async function applyOption(
     // A pick that pushed nothing (no change, an error) lets them pick again.
     const pushed = outcome.sha;
     finding.chosenOption = { ...chosen, state: pushed ? 'applied' : 'failed', sha: pushed };
+  } finally {
+    // A pick that pushed nothing (no change, an error) lets them pick again.
+    const pushed = outcome.sha;
+    finding.chosenOption = { ...chosen, state: pushed ? 'applied' : 'failed', sha: pushed };
     if (pushed) {
       finding.status = 'applied';
       finding.appliedSha = pushed;
