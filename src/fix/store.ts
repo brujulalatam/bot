@@ -15,7 +15,7 @@ export type FixProblem =
   | 'no-answer'
   | 'no-edits'
   | 'did-not-apply'
-  | 'workflow-files'
+  | 'ci-files'
   | 'outside-repository'
   | 'existing-file'
   | 'unseen-file'

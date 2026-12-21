@@ -165,7 +165,55 @@ export function safeRepoPath(path: string): boolean {
   return path !== '' && !path.startsWith('/') && !path.includes('\\') && !path.split('/').some((part) => part === '..' || part === '' || part === '.') && !/^\.git(\/|$)/i.test(path);
 }
 
-const isWorkflowPath = (path: string): boolean => /^\.github(\/|$)/i.test(path);
+/**
+ * Files CI or the build runs on their own: workflows and other CI configuration, build and container
+ * files, git hooks, package manager settings and lockfiles. The fix branch lives in the repository, so
+ * its checks run with the repository's secrets: changes to these are left to a person.
+ */
+const CI_PATH = new RegExp(
+  [
+    '^\\.(github|circleci|husky|buildkite|devcontainer|gitlab)(/|$)',
+    '(^|/)action\\.ya?ml$',
+    '(^|/)(\\.gitlab-ci\\.ya?ml|jenkinsfile|azure-pipelines\\.ya?ml|bitbucket-pipelines\\.ya?ml|\\.travis\\.ya?ml|\\.pre-commit-config\\.ya?ml|lefthook\\.ya?ml|makefile|gnumakefile|justfile|taskfile\\.ya?ml)$',
+    '(^|/)(dockerfile|containerfile)(\\.[^/]*)?$',
+    '(^|/)[^/]*\\.dockerfile$',
+    '(^|/)(docker-)?compose(\\.[^/]*)?\\.ya?ml$',
+    '(^|/)(\\.npmrc|\\.yarnrc(\\.ya?ml)?|\\.pnpmfile\\.c?js|\\.pypirc|pip\\.conf)$',
+    '(^|/)(package-lock\\.json|npm-shrinkwrap\\.json|pnpm-lock\\.yaml|yarn\\.lock|bun\\.lockb?|cargo\\.lock|poetry\\.lock|uv\\.lock|pipfile\\.lock|go\\.sum|composer\\.lock|gemfile\\.lock|flake\\.lock)$',
+  ].join('|'),
+  'i',
+);
+
+export const isCiPath = (path: string): boolean => CI_PATH.test(path);
+
+/** The `scripts` of a package.json, as text to compare; null when it does not parse. */
+function packageScripts(content: string | null): string | null {
+  if (content === null) return '{}';
+  try {
+    const parsed: unknown = JSON.parse(content);
+    const scripts = parsed && typeof parsed === 'object' ? (parsed as { scripts?: unknown }).scripts : undefined;
+    return JSON.stringify(scripts ?? {});
+  } catch {
+    return null;
+  }
+}
+
+/** Whether the edits change what `npm run`/`npm install` execute: package.json scripts (or break the file). */
+function changesPackageScripts(edits: SearchReplaceEdit[], files: Map<string, string>): boolean {
+  const paths = new Set(edits.filter((edit) => /(^|\/)package\.json$/i.test(edit.path)).map((edit) => edit.path));
+  for (const path of paths) {
+    let content = files.get(path) ?? null;
+    const before = packageScripts(content);
+    for (const edit of edits.filter((item) => item.path === path)) {
+      const applied = applySearchReplace(content, edit.find, edit.replace);
+      if (!applied.ok) return false;
+      content = applied.content;
+    }
+    const after = packageScripts(content);
+    if (after === null || after !== before) return true;
+  }
+  return false;
+}
 
 export interface PartResult {
   outcomes: PlannedOutcome[];
@@ -214,8 +262,8 @@ export function normalizeFixPart(output: FixOutput, findings: ProjectFinding[], 
       fail('outside-repository');
       continue;
     }
-    if (edits.some((edit) => isWorkflowPath(edit.path))) {
-      fail('workflow-files', 'human');
+    if (edits.some((edit) => isCiPath(edit.path)) || changesPackageScripts(edits, files)) {
+      fail('ci-files', 'human');
       continue;
     }
     // A new file never replaces one that exists (the worker may not have been able to read it).

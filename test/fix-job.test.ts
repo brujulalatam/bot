@@ -214,7 +214,7 @@ describe('report fix job', () => {
     expect(saved.status).toBe('done');
     expect(saved.outcomes).toEqual([
       { findingId: 'f1', status: 'fixed', note: 'Devuelve null.' },
-      { findingId: 'f2', status: 'human', note: expect.stringContaining('.github/') },
+      { findingId: 'f2', status: 'human', note: expect.stringContaining('secretos del repositorio') },
       { findingId: 'f3', status: 'human', note: 'Hay que elegir la política de reintentos.' },
       { findingId: 'f4', status: 'failed', note: 'El archivo ya no está en la rama.' },
     ]);
