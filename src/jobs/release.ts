@@ -207,8 +207,8 @@ export async function startRelease(context: PrJobContext, info: PullRequestInfo,
   return m.release.opened(where, release.tag, pull.number);
 }
 
-/** Why Lyzard leaves the merge to a person, `wait` to look again later, or `merged`. */
-type MergeStep = 'wait' | 'merged' | { handOff: string } | { stop: string };
+/** Why Lyzard leaves the merge to a person, `wait` to look again later, `mergedNow` when this look merged it, or `merged`. */
+type MergeStep = 'wait' | 'merged' | 'mergedNow' | { handOff: string } | { stop: string };
 
 async function mergeVersionPull(context: PrJobContext, watch: ReleaseWatch, m: Messages, pause: (ms: number) => Promise<void>): Promise<MergeStep> {
   const { octokit } = context;
@@ -245,7 +245,7 @@ async function mergeVersionPull(context: PrJobContext, watch: ReleaseWatch, m: M
     throw error;
   }
   await octokit.rest.git.deleteRef({ ...repoOf(target), ref: `heads/${branchOf(release.tag)}` }).catch(() => undefined);
-  return 'merged';
+  return 'mergedNow';
 }
 
 /** The tag exists: brings bun.lock to it when that is all it needs, or runs the failed jobs again. */
@@ -353,6 +353,9 @@ export async function runRelease(context: PrJobContext, watch: ReleaseWatch, opt
     log.info({ reason: step.handOff }, 'the version pull request is left to a person');
     await say(m.release.handedOff(where, release.tag, watch.pull!.number, step.handOff));
     next = { ...next, handedOff: true, deadline: now + RELEASE_HANDOFF_LIMIT_MS };
+  } else if (step === 'mergedNow') {
+    // Waiting for the tag gets its own time, however long the merge took.
+    next = { ...next, deadline: now + RELEASE_LIMIT_MS };
   } else if (now >= watch.deadline) {
     return fail(step === 'merged' ? m.release.reasons.noTag : m.release.reasons.timeout);
   }
