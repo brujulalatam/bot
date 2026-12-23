@@ -4,8 +4,9 @@ import { connect as connectTls } from 'node:tls';
 import { afterEach, describe, expect, it } from 'vitest';
 import { createLogger } from '@/core/logger';
 import { needsReading } from '@/fix/engine';
+import { hasNewSources } from '@/fixes/lock-sources';
 import { HttpSandbox } from '@/sandbox/client';
-import { checkScripts, foldersAbove, hasNewSources, isLockfileOf, lockfileFor, pinnedBun } from '@/sandbox/plan';
+import { checkScripts, foldersAbove, isLockfileOf, lockfileFor, pinnedBun } from '@/sandbox/plan';
 import { requestedHost } from '@/sandbox/tls';
 
 describe('needsReading', () => {
@@ -69,14 +70,34 @@ describe('sandbox plan', () => {
 });
 
 describe('hasNewSources', () => {
-  const before = '"a": ["a@git+ssh://git@github.com/acme/a.git#abc", {}, "abc"],\n';
-  it('accepts the registry, known sources and links that install nothing', () => {
-    expect(hasNewSources(before, `${before}"resolved": "https://registry.npmjs.org/b/-/b-1.0.0.tgz",\n  "url": "https://opencollective.com/b"\n  "deprecated": "see https://b.example"\n"b": ["b@1.0.0", ""]`)).toBe(false);
+  const GIT = 'git+ssh://git@github.com/acme/a.git#abc';
+  const npm = (packages: object) => JSON.stringify({ lockfileVersion: 3, packages }, null, 2);
+  const b = { resolved: 'https://registry.npmjs.org/b/-/b-1.0.0.tgz', funding: [{ url: 'https://b.example' }, 'https://c.example'], deprecated: 'see https://b.example' };
+
+  it('accepts the registry, sources it had and links that install nothing', () => {
+    const before = npm({ 'node_modules/a': { resolved: GIT } });
+    expect(hasNewSources('package-lock.json', before, npm({ 'node_modules/a': { resolved: GIT }, 'node_modules/b': b }))).toBe(false);
+    const bun = `{\n  "packages": {\n    "a": ["a@${GIT}", {}, "abc"],\n`;
+    expect(hasNewSources('bun.lock', `${bun}  },\n}`, `${bun}    "@s/b": ["@s/b@1.0.0", "", {}, "sha512-x=="],\n  },\n}`)).toBe(false);
+    expect(hasNewSources('pnpm-lock.yaml', null, "packages:\n  '@s/b@1.0.0':\n    resolution: {integrity: sha512-x==}\n    deprecated: see https://b.example\n")).toBe(false);
   });
-  it('refuses any other', () => {
-    for (const source of ['https://evil.example/b.tgz', 'https://registry.npmjs.org.evil.example/b.tgz', 'git+ssh://git@github.com/acme/a.git#def', 'github:evil/b#1', 'file:///etc']) {
-      expect(hasNewSources(before, `${before}"resolved": "${source}"`), source).toBe(true);
+
+  it('refuses any other source, however it is written', () => {
+    const before = npm({ 'node_modules/a': { resolved: GIT } });
+    for (const resolved of ['https://evil.example/b.tgz', 'https://registry.npmjs.org.evil.example/b.tgz', GIT.slice(0, -1), 'github:evil/b#1', 'file:../x']) {
+      expect(hasNewSources('package-lock.json', before, npm({ 'node_modules/b': { resolved } })), resolved).toBe(true);
     }
+    for (const entry of ['"resolved": "https:\\/\\/evil.example/b.tgz"', '"resolved": "\\u0068ttps\\u003a//evil.example/b.tgz"', '"url": "x", "resolved": "https://evil.example/b.tgz"', '"funding": {"resolved": "https://evil.example/b.tgz"}']) {
+      expect(hasNewSources('package-lock.json', before, `{"packages": {"node_modules/b": {${entry}}}}`), entry).toBe(true);
+    }
+    expect(hasNewSources('bun.lock', null, '{"packages": {"url": ["url@github:evil/b#1", {}, "x"],},}')).toBe(true);
+    expect(hasNewSources('pnpm-lock.yaml', null, 'packages:\n  b@https://evil.example/b.tgz:\n    version: 1.0.0\n')).toBe(true);
+    expect(hasNewSources('pnpm-lock.yaml', null, 'packages:\n  b@1.0.0:\n    resolution:\n      tarball: "https:\\x2f/evil.example/b.tgz"\n')).toBe(true);
+  });
+
+  it('refuses what it cannot read', () => {
+    expect(hasNewSources('package-lock.json', null, 'not json')).toBe(true);
+    expect(hasNewSources('bun.lock', null, '{"packages": [')).toBe(true);
   });
 });
 

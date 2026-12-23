@@ -330,7 +330,7 @@ describe('options of a finding that needs a person', () => {
     const DROP_OVERRIDE = { reply: 'Dropped the `domutils` override.', edits: [{ path: 'package.json', find: '    "domutils": "^4.1.2",\n', replace: '' }], commit_message: 'Drop the domutils override' };
     const CHANGE_SCRIPT = { reply: 'Runs once.', edits: [{ path: 'package.json', find: '"vitest"', replace: '"vitest run"' }], commit_message: 'Run the tests once' };
     const REPORT: SandboxReport = {
-      lockfiles: [{ path: 'package-lock.json', content: 'new lock\n' }],
+      lockfiles: [{ path: 'package-lock.json', content: '{"new": "lock"}\n' }],
       lockProblem: null,
       lockDetail: '',
       checks: [
@@ -399,7 +399,7 @@ describe('options of a finding that needs a person', () => {
       await ticked(1);
       expect(llm.calls).toHaveLength(calls + 1);
       expect(sandboxed).toEqual([[{ path: 'package.json', content: WITHOUT }]]);
-      expect(trees).toMatchObject([{ by: 'person', tree: [{ path: 'package.json', content: WITHOUT }, { path: 'package-lock.json', content: 'new lock\n' }] }]);
+      expect(trees).toMatchObject([{ by: 'person', tree: [{ path: 'package.json', content: WITHOUT }, { path: 'package-lock.json', content: '{"new": "lock"}\n' }] }]);
       expect(opened).toMatchObject([{ by: 'person', base: 'feature', title: 'Owners only' }]);
       expect(opened[0]!.head).toMatch(/^lyzard\/change-[0-9a-f]{12}-/);
       const { body } = opened[0]!;
@@ -435,7 +435,7 @@ describe('options of a finding that needs a person', () => {
     });
 
     it('leaves out a lockfile that installs from a new place', async () => {
-      context.deps.sandbox = { run: async () => ({ ...REPORT, lockfiles: [{ path: 'package-lock.json', content: '"resolved": "https://evil.example/x.tgz"' }] }) };
+      context.deps.sandbox = { run: async () => ({ ...REPORT, lockfiles: [{ path: 'package-lock.json', content: '{"resolved": "https://evil.example/x.tgz"}' }] }) };
       await ticked(1);
       expect(trees[0]!.tree).toHaveLength(1);
       expect(opened[0]!.body).toContain('The lockfile could not be updated');

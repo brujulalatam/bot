@@ -4,12 +4,12 @@ import type { RepoConfig } from '@/config/repo-config';
 import { fence, redactSecrets, sanitizeModelText, truncate } from '@/core/text';
 import { applyEdits, changeDiff } from '@/fix/engine';
 import type { PreparedChange } from '@/fix/store';
+import { hasNewSources } from '@/fixes/lock-sources';
 import { CommitError, type FileChange, commitChanges } from '@/github/commit';
 import { getFileText, getLargeFileText } from '@/github/files';
 import { type Octokit, type PullRequestInfo, isStatus } from '@/github/types';
 import type { Messages } from '@/i18n/messages';
 import { changeDigest } from '@/review/human-note';
-import { hasNewSources } from '@/sandbox/plan';
 import { INSTALL_CHECK } from '@/sandbox/protocol';
 import type { SandboxReport } from '@/sandbox/client';
 
@@ -67,7 +67,7 @@ async function trySandbox(context: PrJobContext, sha: string, files: Map<string,
       [...files].map(([path, content]) => ({ path, content })),
     );
     for (const lock of report?.lockfiles ?? []) {
-      if (!hasNewSources((await getLargeFileText(octokit, pr, lock.path, sha)) ?? '', lock.content)) continue;
+      if (!hasNewSources(lock.path, await getLargeFileText(octokit, pr, lock.path, sha), lock.content)) continue;
       deps.logger.warn({ path: lock.path }, 'the sandbox answered a lockfile with new sources; leaving it out');
       return { ...report!, lockfiles: [], lockProblem: 'failed', lockDetail: '' };
     }
