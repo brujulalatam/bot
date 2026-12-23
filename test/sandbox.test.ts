@@ -75,27 +75,30 @@ describe('hasNewSources', () => {
   const npm = (entry: object, rest: object = {}) =>
     JSON.stringify({ lockfileVersion: 3, packages: { '': { dependencies: { b: '^1.0.0' } }, 'node_modules/b': { version: '1.0.0', ...entry } }, ...rest }, null, 2);
   const bun = (...entries: string[]) => `{\n  "lockfileVersion": 1,\n  "packages": {\n${entries.map((entry) => `    ${entry},\n\n`).join('')}  },\n}\n`;
-  const pnpm = (id: string, resolution: string) => `packages:\n  '${id}':\n    resolution: ${resolution}\n    deprecated: see https://b.example\n`;
+  const pnpm = (id: string, resolution: string, { version = '1.0.0', extra = '', snapshot = '{}' } = {}) =>
+    `lockfileVersion: '9.0'\n\nimporters:\n\n  .:\n    dependencies:\n      b:\n        specifier: ^1\n        version: ${version}\n\npackages:\n\n  '${id}':\n    resolution: ${resolution}\n    deprecated: Moved! see https://b.example\n\nsnapshots:\n\n  '${id}': ${snapshot}\n${extra}`;
   /** Places a lockfile can name, among them the ones that do not look like a URL. */
-  const ELSEWHERE = ['https://evil.example/b.tgz', 'https://registry.npmjs.org.evil.example/b.tgz', GIT, 'github:evil/b#1', 'evil/b', 'git@evil.example:x/b.git', 'root@evil.example:b', ' github:evil/b', 'file:../x', '../x.tgz', '//evil.example/b'];
+  const ELSEWHERE = ['https://evil.example/b.tgz', 'https://registry.npmjs.org.evil.example/b.tgz', GIT, 'github:evil/b#1', 'evil/b', 'git@evil.example:x/b.git', 'root@evil.example:b', ' github:evil/b', 'file:../x', '../x.tgz', '//evil.example/b', '.hidden', 'b.tgz', '1.0.0.tgz'];
 
   it('accepts the registry and whatever was there before', () => {
     const b = { resolved: TARBALL, integrity: 'sha512-x==', deprecated: 'see https://b.example', funding: [{ url: 'https://b.example' }, 'https://c.example'], dependencies: { c: '>=1 <3 || 4.x', d: 'npm:@s/d@^1.0.0' } };
     expect(hasNewSources('package-lock.json', null, npm(b))).toBe(false);
-    expect(hasNewSources('package-lock.json', npm({ resolved: GIT }), npm({ resolved: GIT }, { x: 1 }))).toBe(false);
+    expect(hasNewSources('package-lock.json', npm({ resolved: GIT }), npm({ resolved: GIT }, { requires: true }))).toBe(false);
     const git = `"a": ["a@${GIT}", {}, "abc"]`;
     expect(hasNewSources('bun.lock', bun(git), bun(git, '"@s/b": ["@s/b@1.0.0-rc.1+x", "", { "dependencies": { "c": "^1" } }, "sha512-x=="]'))).toBe(false);
-    expect(hasNewSources('pnpm-lock.yaml', null, pnpm('@s/b@1.0.0', '{integrity: sha512-x==}'))).toBe(false);
+    expect(hasNewSources('pnpm-lock.yaml', null, pnpm('b@1.0.0', '{integrity: sha512-x==}'))).toBe(false);
   });
 
   it.each(ELSEWHERE)('refuses %s wherever it is installed from', (source) => {
     expect(hasNewSources('package-lock.json', null, npm({ resolved: source }))).toBe(true);
-    expect(hasNewSources('package-lock.json', null, npm({ version: source }))).toBe(true);
-    expect(hasNewSources('package-lock.json', null, npm({ dependencies: { url: source } }))).toBe(true);
-    expect(hasNewSources('package-lock.json', null, npm({}, { dependencies: { funding: { version: '1.0.0', resolved: source } } }))).toBe(true);
+    expect(hasNewSources('package-lock.json', null, npm({ version: source, resolved: TARBALL }))).toBe(true);
+    expect(hasNewSources('package-lock.json', null, npm({ resolved: TARBALL, dependencies: { url: source } }))).toBe(true);
+    expect(hasNewSources('package-lock.json', null, npm({ resolved: TARBALL }, { dependencies: { funding: { version: '1.0.0', resolved: source } } }))).toBe(true);
     expect(hasNewSources('bun.lock', null, bun(`"b": ["b@${source}", {}, "x"]`))).toBe(true);
     expect(hasNewSources('bun.lock', null, bun(`"b": ["b@1.0.0", "${source}", {}, "x"]`))).toBe(true);
-    expect(hasNewSources('pnpm-lock.yaml', null, pnpm(`b@${source}`, '{integrity: x}'))).toBe(true);
+    expect(hasNewSources('pnpm-lock.yaml', null, pnpm(`b@${source}`, '{integrity: x}', { version: `'${source}'` }))).toBe(true);
+    expect(hasNewSources('pnpm-lock.yaml', null, pnpm('b@1.0.0', '{integrity: x}', { version: `'${source}'` }))).toBe(true);
+    expect(hasNewSources('pnpm-lock.yaml', null, pnpm('b@1.0.0', '{integrity: x}', { snapshot: `{dependencies: {c: '${source}'}}` }))).toBe(true);
     expect(hasNewSources('pnpm-lock.yaml', null, pnpm('b@1.0.0', `{integrity: x, tarball: '${source}'}`))).toBe(true);
   });
 
@@ -104,6 +107,28 @@ describe('hasNewSources', () => {
     expect(hasNewSources('pnpm-lock.yaml', null, pnpm('b@1.0.0', '{type: git, repo: evil, commit: abc}'))).toBe(true);
     expect(hasNewSources('pnpm-lock.yaml', null, pnpm('b@1.0.0', '{directory: x, type: directory}'))).toBe(true);
     expect(hasNewSources('bun.lock', bun(`"a": ["a@${GIT}", {}, "abc"]`), bun(`"b": ["b@${GIT}", {}, "abc"]`))).toBe(true);
+  });
+
+  it('refuses a registry package under the name or version of another', () => {
+    const other = 'https://registry.npmjs.org/evil/-/evil-1.0.0.tgz';
+    expect(hasNewSources('package-lock.json', null, npm({ resolved: other }))).toBe(true);
+    expect(hasNewSources('package-lock.json', null, npm({ name: 'evil', resolved: other }))).toBe(true);
+    expect(hasNewSources('package-lock.json', null, npm({ resolved: TARBALL.replace('1.0.0', '0.9.0') }))).toBe(true);
+    expect(hasNewSources('package-lock.json', npm({ resolved: GIT }), npm({ resolved: GIT }).replace('node_modules/b', 'node_modules/c'))).toBe(true);
+    expect(hasNewSources('bun.lock', null, bun('"b": ["evil@1.0.0", "", {}, "x"]'))).toBe(true);
+    expect(hasNewSources('pnpm-lock.yaml', null, pnpm('evil@1.0.0', '{integrity: x}', { version: 'evil@1.0.0' }))).toBe(true);
+    expect(hasNewSources('pnpm-lock.yaml', null, pnpm('b@1.0.0', `{integrity: x, tarball: '${other}'}`))).toBe(true);
+  });
+
+  it('refuses the YAML and the fields pnpm does not write', () => {
+    const good = '{integrity: x}';
+    expect(hasNewSources('pnpm-lock.yaml', null, pnpm('b@1.0.0', good))).toBe(false);
+    for (const resolution of ['&a {integrity: x}', '!!map {integrity: x}', '{<<: {tarball: x}, integrity: x}', '{integrity: !!str x}']) {
+      expect(hasNewSources('pnpm-lock.yaml', null, pnpm('b@1.0.0', resolution)), resolution).toBe(true);
+    }
+    for (const extra of ["  'c@1.0.0': {}\n", 'other: 1\n', '---\na: 1\n']) expect(hasNewSources('pnpm-lock.yaml', null, pnpm('b@1.0.0', good, { extra })), extra).toBe(true);
+    expect(hasNewSources('pnpm-lock.yaml', null, pnpm('b@1.0.0', good, { snapshot: '{resolution: {tarball: x}}' }))).toBe(true);
+    expect(hasNewSources('pnpm-lock.yaml', null, pnpm('b@1.0.0', good).replace("'9.0'", "'6.0'"))).toBe(true);
   });
 
   it('refuses what a package manager would not write, or it cannot read', () => {

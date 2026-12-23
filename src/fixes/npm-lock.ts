@@ -18,7 +18,7 @@ const PACKAGE_NAME = /^(?:@[a-z0-9][\w.~-]*\/)?[a-z0-9][\w.~-]*$/i;
 /** Where npm installs registry packages: node_modules/<name>, nested any number of times, nothing else. */
 const NAME = '(?:@[a-z0-9][\\w.~-]*/)?[a-z0-9][\\w.~-]*';
 const INSTALL_PATH = new RegExp(`^node_modules/${NAME}(?:/node_modules/${NAME})*$`, 'i');
-const EXACT_VERSION = /^\d+\.\d+\.\d+(?:-[0-9a-z.-]+)?(?:\+[0-9a-z.-]+)?$/i;
+export const EXACT_VERSION = /^\d+\.\d+\.\d+(?:-[0-9a-z.-]+)?(?:\+[0-9a-z.-]+)?$/i;
 
 export class LockfileError extends Error {
   constructor(message: string) {
@@ -58,7 +58,7 @@ export function changesDependencies(before: string | null, after: string): boole
  * version range (long ranges are checked part by part) or an `npm:` alias of one. URLs, git, paths and
  * tarballs are refused, so npm never fetches from anywhere else.
  */
-function registrySpec(value: unknown): boolean {
+export function registrySpec(value: unknown): boolean {
   if (typeof value !== 'string' || value.length > 512) return false;
   let range = value;
   if (value.startsWith('npm:')) {
