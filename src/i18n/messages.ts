@@ -162,6 +162,7 @@ export interface Messages {
     rerun: (repo: string, tag: string) => string;
     locked: (repo: string, tag: string, shortSha: string, url: string) => string;
     lockByHand: string;
+    privateOrigin: string;
     reasons: {
       noAccess: string;
       changed: string;
@@ -463,6 +464,7 @@ const en: Messages = {
     released: (repo, tag) => `🏷️ ${repo} released \`${tag}\`, but GitHub refused to run this CI again: re-run it by hand.`,
     rerun: (repo, tag) => `🏷️ ${repo} released \`${tag}\`. I ran the failed jobs again.`,
     locked: (repo, tag, sha, url) => `🏷️ ${repo} released \`${tag}\`. I updated bun.lock to it in [${sha}](${url}), which runs the CI again.`,
+    privateOrigin: 'a private repository',
     lockByHand: 'I could not update bun.lock safely: run `bun install` and push it, or the install will fail again.',
     reasons: {
       noAccess: 'the person who asked has no write access to that repository',
@@ -771,6 +773,7 @@ const es: Messages = {
     released: (repo, tag) => `🏷️ ${repo} publicó \`${tag}\`, pero GitHub rechazó volver a correr este CI: corrélo a mano.`,
     rerun: (repo, tag) => `🏷️ ${repo} publicó \`${tag}\`. Volví a correr los jobs fallidos.`,
     locked: (repo, tag, sha, url) => `🏷️ ${repo} publicó \`${tag}\`. Actualicé bun.lock en [${sha}](${url}), que vuelve a correr el CI.`,
+    privateOrigin: 'un repositorio privado',
     lockByHand: 'No pude actualizar bun.lock de forma segura: corré `bun install` y subilo, o la instalación va a fallar de nuevo.',
     reasons: {
       noAccess: 'quien lo pidió no tiene permiso de escritura en ese repositorio',

@@ -134,13 +134,16 @@ async function openVersionPull(
       ...plan.removes.map((path): FileRemoval => ({ path, remove: true })),
     ];
     const title = `Release ${release.tag}`;
-    const commit = await commitChanges(actor, repo, branch, changes, `${title}\n\nRequested by ${author} in ${prKey(origin)}, written by Lyzard.`);
+    // A public repository must not learn the name of a private one.
+    const [{ data: source }, { data: destination }] = await Promise.all([octokit.rest.repos.get(repoOf(origin)), octokit.rest.repos.get(repo)]);
+    const hidden = source.private && !destination.private;
+    const commit = await commitChanges(actor, repo, branch, changes, `${title}\n\nRequested by ${author}${hidden ? '' : ` in ${prKey(origin)}`}, written by Lyzard.`);
     const { data: pull } = await actor.rest.pulls.create({
       ...repo,
       head: branch,
       base: defaultBranch,
       title,
-      body: m.release.pullBody({ name: sanitizeModelText(release.name), from: plan.from, tag: release.tag, origin: prKey(origin), author: sanitizeModelText(author) }),
+      body: m.release.pullBody({ name: sanitizeModelText(release.name), from: plan.from, tag: release.tag, origin: hidden ? m.release.privateOrigin : prKey(origin), author: sanitizeModelText(author) }),
     });
     return { number: pull.number, headSha: commit.sha };
   } catch (error) {
@@ -325,7 +328,13 @@ export async function runRelease(context: PrJobContext, watch: ReleaseWatch, opt
   const commitSha = await tagCommit(octokit, release, release.tag);
   if (commitSha !== null) {
     const packageJson = await getFileText(octokit, release, 'package.json', commitSha);
-    if (!packageJson?.includes(`"${tagVersion(release.tag)}"`)) return fail(m.release.reasons.wrongTag);
+    let tagged: unknown = null;
+    try {
+      tagged = (JSON.parse(packageJson ?? '') as { version?: unknown }).version;
+    } catch {
+      // not JSON: handled as a wrong tag below
+    }
+    if (tagged !== tagVersion(release.tag)) return fail(m.release.reasons.wrongTag);
     const { body, status } = await resumeCi(context, info, watch, commitSha, m);
     await setStatus(context, info, watch.groupId, status);
     await say(body);

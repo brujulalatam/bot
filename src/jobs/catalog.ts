@@ -178,7 +178,7 @@ export const ciJob = (installationId: number, pr: PrRef): EnqueueRequest => ({
 export const releaseJob = (installationId: number, pr: PrRef, watch: ReleaseWatch, delayMs: number): EnqueueRequest => ({
   type: JOB.release,
   serialKey: prSerialKey(pr),
-  coalesce: `release:${repoKey(watch.release)}@${watch.release.tag}`,
+  coalesce: `release:${prSerialKey(pr)}:${watch.groupId}:${repoKey(watch.release)}@${watch.release.tag}`,
   payload: { installationId, pr, watch },
   delayMs,
   maxAttempts: 5,
