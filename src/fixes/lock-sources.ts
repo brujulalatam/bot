@@ -86,11 +86,11 @@ function npmSources(lock: Entry): string[] {
       (isTarballOf(resolved, name, version) || (resolved === undefined && (entry.inBundle === true || entry.bundled === true)));
     if (!plain) found.push(JSON.stringify([at, entry.name, version, resolved, link]));
   };
-  for (const [path, value] of Object.entries(lock.lockfileVersion === 1 ? {} : object(lock.packages))) {
+  for (const [path, value] of Object.entries(lock.lockfileVersion === 1 ? optional(lock.packages) : object(lock.packages))) {
     const entry = object(value);
     found.push(...otherSpecs(path, entry));
     // The root is the repository itself. A path outside node_modules is one of its folders.
-    if (path !== '') check(path, /(?:^|\/)node_modules\/((?:@[^/]+\/)?[^/]+)$/.exec(path)?.[1] ?? '', entry);
+    if (path !== '') check(path, /(?:^|\/)node_modules\/((?:@[^/]+\/)?[^/@]+)$/.exec(path)?.[1] ?? '', entry);
   }
   // The section older versions of npm read.
   const legacy = (parent: string, entries: Entry): void => {
@@ -117,7 +117,7 @@ function bunSources(lock: Entry): string[] {
     const plain =
       EXACT_VERSION.test(version) &&
       // The key is the name, after the packages it is nested in.
-      (key === name || key.endsWith(`/${name}`)) &&
+      /(?:^|\/)((?:@[^/]+\/)?[^/@]+)$/.exec(key)?.[1] === name &&
       (registry === '' || isTarballOf(registry, name, version));
     if (plain) found.push(...otherSpecs(key, optional(info)));
     else found.push(JSON.stringify([key, id, registry]));

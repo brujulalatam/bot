@@ -103,6 +103,7 @@ describe('hasNewSources', () => {
   });
 
   it('refuses other ways to install, and moving a known source to another package', () => {
+    expect(hasNewSources('package-lock.json', null, npm({ resolved: GIT }).replace('"lockfileVersion": 3', '"lockfileVersion": 1'))).toBe(true);
     expect(hasNewSources('package-lock.json', null, npm({ link: true, resolved: 'x' }))).toBe(true);
     expect(hasNewSources('pnpm-lock.yaml', null, pnpm('b@1.0.0', '{type: git, repo: evil, commit: abc}'))).toBe(true);
     expect(hasNewSources('pnpm-lock.yaml', null, pnpm('b@1.0.0', '{directory: x, type: directory}'))).toBe(true);
@@ -116,6 +117,10 @@ describe('hasNewSources', () => {
     expect(hasNewSources('package-lock.json', null, npm({ resolved: TARBALL.replace('1.0.0', '0.9.0') }))).toBe(true);
     expect(hasNewSources('package-lock.json', npm({ resolved: GIT }), npm({ resolved: GIT }).replace('node_modules/b', 'node_modules/c'))).toBe(true);
     expect(hasNewSources('bun.lock', null, bun('"b": ["evil@1.0.0", "", {}, "x"]'))).toBe(true);
+    for (const key of ['@s/b', 'a/@s/b']) {
+      expect(hasNewSources('bun.lock', null, bun(`"${key}": ["b@1.0.0", "", {}, "x"]`)), key).toBe(true);
+      expect(hasNewSources('bun.lock', null, bun(`"${key}": ["@s/b@1.0.0", "", {}, "x"]`)), key).toBe(false);
+    }
     expect(hasNewSources('pnpm-lock.yaml', null, pnpm('evil@1.0.0', '{integrity: x}', { version: 'evil@1.0.0' }))).toBe(true);
     expect(hasNewSources('pnpm-lock.yaml', null, pnpm('b@1.0.0', `{integrity: x, tarball: '${other}'}`))).toBe(true);
   });
