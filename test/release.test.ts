@@ -164,7 +164,7 @@ describe('releasing a dependency from a CI failure', () => {
   it('opens the version pull request, merges it, waits for the tag and updates the lockfile', async () => {
     const s = releaseSetup();
     await analyzeCiFailures(s.context, { force: false, applyFix: false });
-    expect(s.dashboard()).toMatch(/- \[ \] Release `v2\.0\.0` of acme\/web \(now 1\.0\.0\).*lyzard:action:ci-release:/);
+    expect(s.dashboard()).toMatch(/- \[ \] Release `v2\.0\.0` of acme\/web: .*lyzard:action:ci-release:/);
     expect(s.dashboard()).not.toContain('lyzard:action:ci-write:');
 
     await s.tick();
@@ -196,6 +196,16 @@ describe('releasing a dependency from a CI failure', () => {
     expect(s.dashboard()).toContain('Applied in');
   });
 
+  it('does not name a private repository in a public version pull request', async () => {
+    const s = releaseSetup();
+    s.env.gh.override('GET /repos/acme/web', () => ({ private: false, default_branch: 'main' }));
+    await analyzeCiFailures(s.context, { force: false, applyFix: false });
+    await s.tick();
+    const sent = JSON.stringify([s.env.gh.sent('POST', '/web/git/commits')[0]!.body, s.env.gh.sent('POST', '/web/pulls')[0]!.body]);
+    expect(sent).not.toContain('acme/app');
+    expect(sent).toContain('a private repository');
+  });
+
   it('refuses a person without write access to the other repository', async () => {
     const s = releaseSetup({ access: 'read' });
     await analyzeCiFailures(s.context, { force: false, applyFix: false });
@@ -213,6 +223,7 @@ describe('releasing a dependency from a CI failure', () => {
     ['a required review', (s: ReturnType<typeof releaseSetup>) => void (s.state.pull.mergeable_state = 'blocked'), {}],
     ['access taken away', (s: ReturnType<typeof releaseSetup>) => void (s.state.access = 'read'), {}],
     ['merge.releases off', () => undefined, { targetConfig: 'merge:\n  releases: false\n' }],
+    ['an invalid configuration', () => undefined, { targetConfig: 'merge:\n  releases: false\n  method: nope\n' }],
   ])('leaves the merge to a person with %s, says so once and keeps watching', async (_name, change, options) => {
     const s = releaseSetup(options);
     await analyzeCiFailures(s.context, { force: false, applyFix: false });
@@ -249,8 +260,8 @@ describe('releasing a dependency from a CI failure', () => {
     expect(s.env.gh.sent('DELETE', '/web/')).toHaveLength(0);
   });
 
-  it('offers nothing for an unrelated failure, a tag that exists, or a private repository seen from a public one', async () => {
-    for (const options of [{ log: 'TypeError: x is undefined' }, { originPrivate: false }]) {
+  it('offers nothing for an unrelated failure, a tag that exists, or a private repository the origin or the author may not see', async () => {
+    for (const options of [{ log: 'TypeError: x is undefined' }, { originPrivate: false }, { access: 'none' }]) {
       const s = releaseSetup(options);
       await analyzeCiFailures(s.context, { force: false, applyFix: false });
       expect(s.dashboard()).not.toContain('ci-release');

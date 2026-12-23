@@ -8,7 +8,7 @@ import type { ActionStatus } from '@/dashboard/state';
 import { loadDashboard, saveDashboard } from '@/dashboard/store';
 import { CommitError, type FileChange, type FileRemoval, commitChanges } from '@/github/commit';
 import { getFileText, getLargeFileText, listDirectory } from '@/github/files';
-import { hasWriteAccess } from '@/github/permissions';
+import { hasReadAccess, hasWriteAccess } from '@/github/permissions';
 import { loadRepoConfig } from '@/github/repo-context';
 import { type Octokit, type PrRef, type PullRequestInfo, type RepoRef, fetchPullRequest, isStatus, prKey } from '@/github/types';
 import { type Messages, messagesFor } from '@/i18n/messages';
@@ -93,6 +93,8 @@ export async function findDependencyRelease(
         const { data: target } = await octokit.rest.repos.get({ owner, repo });
         // A public pull request must not tell what a private repository holds.
         if (target.private && !(await octokit.rest.repos.get(repoOf(pr))).data.private) continue;
+        // Nor may a pull request use Lyzard's access to look into a repository its author cannot read.
+        if (target.private && !(await hasReadAccess(octokit, { owner, repo }, info.author))) continue;
         if ((await tagCommit(octokit, pin, tag)) !== null) continue;
         const planned = await planAt(octokit, { owner, repo }, pin.name, tag, target.default_branch);
         if (planned) return { ...pin, from: planned.plan.from };
@@ -221,7 +223,9 @@ async function mergeVersionPull(context: PrJobContext, watch: ReleaseWatch, m: M
   if (watch.handedOff) return 'wait';
 
   const reasons = m.release.reasons;
-  const { config } = await loadRepoConfig(octokit, target, info.defaultBranch);
+  const { config, error: configError } = await loadRepoConfig(octokit, target, info.defaultBranch);
+  // An invalid file falls back to the defaults, which could undo a `merge.releases: false` in it.
+  if (configError !== null) return { handOff: reasons.badConfig };
   if (!config.merge.releases) return { handOff: reasons.notAllowed };
   if (info.labels.includes(config.merge.hold_label) || info.draft) return { handOff: reasons.held };
   // Only the commit Lyzard wrote, into the branch it was written for.

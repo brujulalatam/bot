@@ -114,8 +114,8 @@ function renderCiGroup(group: CiGroupState, state: DashboardState, m: Messages):
   const actions: string[] = [];
   if (group.release) {
     // Releasing the version is the fix: a rewritten pin would only hide that it is missing.
-    const { owner, repo, from, tag } = group.release;
-    actions.push(retryLine(state, actionId({ kind: 'ci-release', groupId: group.id }), m.actionRelease(`${owner}/${repo}`, from, tag), m));
+    const { owner, repo, tag } = group.release;
+    actions.push(retryLine(state, actionId({ kind: 'ci-release', groupId: group.id }), m.actionRelease(`${owner}/${repo}`, tag), m));
   } else if (group.category === 'code' && group.edits.length > 0) {
     actions.push(actionLine(state, actionId({ kind: 'ci-fix', groupId: group.id }), m.actionApplyCiFix, m));
   } else if (group.category === 'code' && group.suggestedFix.trim() !== '') {

@@ -125,7 +125,7 @@ export interface Messages {
   actionApplyAll: (count: number) => string;
   actionApplyCiFix: string;
   actionWriteCiFix: string;
-  actionRelease: (repo: string, from: string, tag: string) => string;
+  actionRelease: (repo: string, tag: string) => string;
   actionRerun: string;
   actionRunning: string;
   actionDone: (shortSha: string) => string;
@@ -170,6 +170,7 @@ export interface Messages {
       refused: string;
       closed: (pull: number) => string;
       notAllowed: string;
+      badConfig: string;
       held: string;
       moved: string;
       checksFailed: string;
@@ -374,7 +375,7 @@ const en: Messages = {
   actionApplyAll: (count) => `Apply all ${count} suggested fixes in one commit`,
   actionApplyCiFix: 'Apply this CI fix',
   actionWriteCiFix: 'Write this CI fix',
-  actionRelease: (repo, from, tag) => `Release \`${tag}\` of ${repo} (now ${from}): open the version pull request there, merge it when its checks pass, and run this CI again`,
+  actionRelease: (repo, tag) => `Release \`${tag}\` of ${repo}: open the version pull request there, merge it when its checks pass, and run this CI again`,
   actionRerun: 'Re-run the failed jobs',
   actionRunning: '⏳ Working on it…',
   actionDone: (sha) => `✅ Applied in ${sha}`,
@@ -473,6 +474,7 @@ const en: Messages = {
       refused: 'GitHub refused the change',
       closed: (pull) => `pull request #${pull} was closed without merging`,
       notAllowed: 'that repository turned `merge.releases` off',
+      badConfig: 'the `.lyzard.yml` of that repository is not valid',
       held: 'it is a draft or carries the hold label',
       moved: 'it is no longer the change I wrote',
       checksFailed: 'its checks failed',
@@ -682,7 +684,7 @@ const es: Messages = {
   actionApplyAll: (count) => `Aplicar los ${count} arreglos sugeridos en un solo commit`,
   actionApplyCiFix: 'Aplicar este arreglo de CI',
   actionWriteCiFix: 'Escribir este arreglo de CI',
-  actionRelease: (repo, from, tag) => `Publicar \`${tag}\` de ${repo} (ahora ${from}): abrir ahí el pull request de versión, mergearlo cuando pasen sus checks y volver a correr este CI`,
+  actionRelease: (repo, tag) => `Publicar \`${tag}\` de ${repo}: abrir ahí el pull request de versión, mergearlo cuando pasen sus checks y volver a correr este CI`,
   actionRerun: 'Volver a correr los jobs fallidos',
   actionRunning: '⏳ Trabajando en eso…',
   actionDone: (sha) => `✅ Aplicado en ${sha}`,
@@ -782,6 +784,7 @@ const es: Messages = {
       refused: 'GitHub rechazó el cambio',
       closed: (pull) => `el pull request #${pull} se cerró sin mergear`,
       notAllowed: 'ese repositorio apagó `merge.releases`',
+      badConfig: 'el `.lyzard.yml` de ese repositorio no es válido',
       held: 'es un borrador o tiene la etiqueta de espera',
       moved: 'ya no es el cambio que escribí',
       checksFailed: 'fallaron sus checks',
