@@ -25,7 +25,7 @@ dashboard ───────────────┘
 | **Code review** | On every opened or updated PR, Claude reads the annotated diff, the full new version of the changed files and your repository rules, and reports only actionable problems, ranked by severity. |
 | **One living dashboard** | A single comment with collapsible sections: CI failure analysis, code review, checks & automations, tips. It is edited in place and moved down after a push when it got buried. |
 | **Few inline comments** | Only findings at or above `inline_min_severity` (default `major`) get an inline comment, with a GitHub suggestion block when there is a fix. Fixed issues get their threads resolved. |
-| **One-click fixes** | Every finding, whatever its severity, comes with a fix and an "Apply this fix" checkbox (plus "apply all"). A fix can change several places and files, or add a file. Ticking it commits the fix to the PR branch, never force-pushing. Only a change that a person has to decide (a product or policy choice, a secret, something outside the repository) has no fix: the finding says why and lists three ways to resolve it as checkboxes, in its review thread and on the dashboard. A collaborator with write access ticks one and Lyzard pushes it as a commit; `@lyzard apply option N` (in its thread, or followed by the finding id in the conversation) does the same. Only one option of a finding is applied: once one is picked it shows checked, then pushed, and the others stay as text. A pick that pushed nothing offers them again. Both need chat enabled (`chat.enabled`). |
+| **One-click fixes** | Every finding, whatever its severity, comes with a fix and an "Apply this fix" checkbox (plus "apply all"). A fix can change several places and files, or add a file. Ticking it commits the fix to the PR branch, never force-pushing. Only a change that a person has to decide (a product or policy choice, a secret, something outside the repository) has no fix: the finding says why and lists three ways to resolve it as checkboxes, in its review thread and on the dashboard. A collaborator with write access ticks one and Lyzard pushes it as a commit; `@lyzard apply option N` (in its thread, or followed by the finding id in the conversation) does the same. Only one option of a finding is applied: once one is picked it shows checked, then pushed, and the others stay as text. A pick that pushed nothing offers them again. An option that changes files CI or the build runs on its own (`package.json`, workflows, Dockerfiles…) goes to its own pull request against the branch, opened in the name of whoever picked it (see [Changes in their own pull request](#changes-in-their-own-pull-request)). Both need chat enabled (`chat.enabled`). |
 | **Security scan** | Before each review, a dozen pinned security tools scan the changed files: Opengrep with Lyzard's own rules (and yours in `.lyzard/opengrep`), Bandit, Gitleaks, TruffleHog, zizmor, actionlint, poutine, Hadolint, ShellCheck and Trivy, plus OSV-Scanner and GuardDog for the dependencies a PR adds or updates. Results on the changed lines reach Claude as leads it must confirm in the code; vulnerable or malicious new dependencies become findings of their own. See [docs/security-scanners.md](docs/security-scanners.md). |
 | **CI failure analysis** | When GitHub Actions (or another CI reporting check runs) fails, Lyzard reads the logs, groups failures with the same root cause, classifies them as code / flaky / infrastructure, and offers a fix or a re-run. Optional autofix with an attempt limit. |
 | **Chat** | Mention `@lyzard` in a PR comment or an inline thread to ask a question or request a change (`@lyzard rename this to fetchUser`). Change requests are pushed as a commit. |
@@ -110,6 +110,8 @@ You need Node.js 22.12+, a Claude API key and a running backend (`apps/api`) wit
 4. **Run it** (Docker):
 
    ```bash
+   docker compose up -d --build   # the worker with its sandbox; needs the backend's `brujula` network
+   # or the worker alone:
    docker build -t lyzard-bot .
    docker run -d --name lyzard-bot --env-file .env --restart unless-stopped \
      --stop-timeout 130 -v lyzard-data:/app/data lyzard-bot
@@ -123,6 +125,29 @@ You need Node.js 22.12+, a Claude API key and a running backend (`apps/api`) wit
 5. **Install the app** on the repositories you want reviewed (the setup script prints the link).
 
 6. Optionally add a `.lyzard.yml` to the default branch (see `.lyzard.example.yml`).
+
+### Changes in their own pull request
+
+A change to `package.json`, a Dockerfile or another file CI or the build runs on its own is never pushed to the
+pull request it was asked for in. Lyzard tries it in a **sandbox** and opens a pull request with it against that
+branch, labeled `lyzard-hold`: a person merges it.
+
+- **The sandbox** (`sandbox` in `compose.yaml`) applies the change to a copy of the repository, regenerates the
+  lockfile (npm, pnpm or Bun, with the Bun version the repository pins), installs the dependencies and runs the
+  `typecheck`, `lint`, `test` and `build` scripts. The pull request shows the results; a failure does not stop it,
+  because the sandbox has no secrets, no database and no private packages. The bot finds it at `SANDBOX_URL`;
+  without one, the pull request says the change was not run.
+- **It is isolated from the server.** The container has no secrets, no capabilities, a read-only image, and limits
+  on memory, CPU, processes and time. Its network has no route out and no address of the host: only a proxy that
+  opens HTTPS tunnels to `SANDBOX_ALLOWED_HOSTS` (default `registry.npmjs.org,binaries.prisma.sh`). It exits after
+  each job and starts again empty. It shares the host's kernel; for a stronger wall, install
+  [gVisor](https://gvisor.dev) and set `SANDBOX_RUNTIME=runsc` in `.env`.
+- **The author is the person who asked**, through the access they gave the GitHub App when they signed in to the
+  dashboard (the backend keeps and renews it). Without it, Lyzard opens the pull request and assigns it to them.
+- **Some changes are read first.** Opening a pull request already runs the repository's CI, with its secrets. So
+  workflows, package scripts, new packages and the other build files wait under the finding with their diff, until
+  someone with write access ticks "Open a pull request with this change". Versions, overrides, removals and
+  container files go out at once (`needsReading` in `src/fix/engine.ts`).
 
 ### Try the reviewer without GitHub
 
@@ -300,6 +325,9 @@ days); every later state costs about 0.0005 XLM. The writer account pays these f
   so editing the comment, pasting back an older state, or copying a state from another PR cannot make
   Lyzard apply a fix it did not propose for that PR and commit. Only the writer account can record, and
   Lyzard refuses to start if its key is not the contract's writer.
+- A change to files CI or the build runs on its own goes to its own pull request, after running in a sandbox
+  without secrets or network; the ones CI would execute are read by a person first (see
+  [Changes in their own pull request](#changes-in-their-own-pull-request)).
 - Pushing code (checkboxes, chat edits, CI fixes) requires a collaborator with write access, and never
   happens on pull requests from forks.
 - Auto-merge is off unless the default branch's `.lyzard.yml` turns it on. It only merges pull requests

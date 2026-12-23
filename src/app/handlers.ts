@@ -35,6 +35,15 @@ function optionMention(pick: PickedOption, author: string, where: Pick<Mention, 
   };
 }
 
+/** Ticked "apply this change" boxes, as the commands they stand for; with `findingId`, only that finding's. */
+function applyRequests(ids: string[], findingId?: string): string[] {
+  return ids.flatMap((id) => {
+    const action = parseActionId(id);
+    if (action?.kind !== 'apply' || (findingId !== undefined && action.findingId !== findingId)) return [];
+    return [`apply change ${action.findingId} ${action.digest}`];
+  });
+}
+
 /** Open pull requests whose head is `sha`, in one request instead of listing every open pull request. */
 async function pullRequestsForSha(octokit: Octokit, owner: string, repo: string, sha: string): Promise<number[]> {
   const { data: pulls } = await octokit.rest.repos.listPullRequestsAssociatedWithCommit({ owner, repo, commit_sha: sha, per_page: 100 });
@@ -222,7 +231,12 @@ export function registerHandlers(webhooks: Webhooks, deps: AppDeps): void {
       const where = { kind: 'issue' as const, commentId: payload.comment.id };
       await deps.jobs.enqueue(mentionJob(installationId, pr, { ...where, author: payload.sender.login, request: `write ci fix ${action.groupId}`, source: 'checkbox' }));
     }
-    const others = ids.filter((id) => id !== 'review' && parseActionId(id)?.kind !== 'option' && parseActionId(id)?.kind !== 'ci-write');
+    for (const request of applyRequests(ids)) {
+      const where = { kind: 'issue' as const, commentId: payload.comment.id };
+      await deps.jobs.enqueue(mentionJob(installationId, pr, { ...where, author: payload.sender.login, request, source: 'checkbox' }));
+    }
+    const asMention = new Set(['option', 'apply', 'ci-write']);
+    const others = ids.filter((id) => id !== 'review' && !asMention.has(parseActionId(id)?.kind ?? ''));
     if (others.length > 0) await deps.jobs.enqueue(actionsJob(installationId, pr, others, payload.sender.login));
     if (ids.includes('review')) await requestReview(installationId, pr, { requestedBy: payload.sender.login, source: 'checkbox' });
   });
@@ -232,11 +246,11 @@ export function registerHandlers(webhooks: Webhooks, deps: AppDeps): void {
     if (isBot(payload.sender) || payload.comment.user?.login !== deps.botLogin) return;
     const findingId = FINDING_MARKER.exec(payload.comment.body)?.[1];
     if (!findingId) return;
-    // Only the options of this comment's own finding count.
-    const picks = pickedOptions(newlyCheckedActionIds(payload.changes.body?.from ?? '', payload.comment.body)).filter(
-      (pick) => pick.findingId === findingId,
-    );
-    if (picks.length === 0) return;
+    // Only the options and the prepared change of this comment's own finding count.
+    const ids = newlyCheckedActionIds(payload.changes.body?.from ?? '', payload.comment.body);
+    const picks = pickedOptions(ids).filter((pick) => pick.findingId === findingId);
+    const applies = applyRequests(ids, findingId);
+    if (picks.length === 0 && applies.length === 0) return;
     const installationId = installationOf(payload, 'pull_request_review_comment.edited');
     if (installationId === null) return;
     const pr = { owner: payload.repository.owner.login, repo: payload.repository.name, number: payload.pull_request.number };
@@ -244,21 +258,17 @@ export function registerHandlers(webhooks: Webhooks, deps: AppDeps): void {
       deps.logger.warn({ pr: prKey(pr), sender: payload.sender.login }, 'option ticked without write access');
       return;
     }
-    for (const pick of picks) {
-      await deps.jobs.enqueue(
-        mentionJob(
-          installationId,
-          pr,
-          optionMention(pick, payload.sender.login, {
-            kind: 'review',
-            commentId: payload.comment.id,
-            path: payload.comment.path,
-            line: payload.comment.line ?? null,
-            diffHunk: payload.comment.diff_hunk,
-            inReplyTo: payload.comment.in_reply_to_id ?? null,
-          }),
-        ),
-      );
+    const where = {
+      kind: 'review' as const,
+      commentId: payload.comment.id,
+      path: payload.comment.path,
+      line: payload.comment.line ?? null,
+      diffHunk: payload.comment.diff_hunk,
+      inReplyTo: payload.comment.in_reply_to_id ?? null,
+    };
+    for (const pick of picks) await deps.jobs.enqueue(mentionJob(installationId, pr, optionMention(pick, payload.sender.login, where)));
+    for (const request of applies) {
+      await deps.jobs.enqueue(mentionJob(installationId, pr, { ...where, author: payload.sender.login, request, source: 'checkbox' }));
     }
   });
 

@@ -1,4 +1,6 @@
+import type { EditProblem } from '@/chat/engine';
 import type { FixOutcomeStatus, FixProblem } from '@/fix/store';
+import type { LockProblem } from '@/sandbox/protocol';
 import type { AnchorInfo } from '@/dashboard/render';
 import type { RouteAdjustment, RouteReason } from '@/routing/router';
 import type { ToolStatus } from '@/security/types';
@@ -31,6 +33,21 @@ export interface FooterInfo {
 }
 
 export interface Messages {
+  /** The pull request a change to files CI or the build run goes to (src/jobs/change-pull.ts). */
+  changePull: {
+    target: (pull: number, branch: string) => string;
+    sandboxHeading: string;
+    notRun: string;
+    lockUpdated: (paths: string) => string;
+    lockProblem: Record<LockProblem, string>;
+    installFailed: string;
+    checksFailed: string;
+    noChecks: string;
+    incomplete: string;
+    outputOf: (name: string) => string;
+    footer: (author: string, asAuthor: boolean) => string;
+    notHeld: (pull: number) => string;
+  };
   title: string;
   reviewing: string;
   paused: string;
@@ -71,6 +88,11 @@ export interface Messages {
   optionRunning: (option: number) => string;
   optionApplied: (option: number, shortSha: string) => string;
   optionNotApplied: (option: number) => string;
+  /** The picked option is in a pull request of its own. */
+  optionProposed: (option: number, pull: number) => string;
+  /** Over the diff of a picked option a person must read first, and the checkbox that opens its pull request. */
+  optionPrepared: (option: number) => string;
+  actionApplyChange: string;
   fixInDashboard: string;
   /** Report fixes: why the worker left a finding unchanged. */
   fixProblem: Record<FixProblem, string>;
@@ -109,7 +131,7 @@ export interface Messages {
   actionRerunDone: string;
   actionFailed: (reason: string) => string;
   /** Why a dashboard action failed, shown through `actionFailed`. */
-  actionReasons: { fork: string; rerunRefused: string; commitError: string; ciWriteNothing: string };
+  actionReasons: { fork: string; rerunRefused: string; commitError: string; ciWriteNothing: string; ciWriteProposed: (pull: number) => string };
   appliedFinding: (shortSha: string) => string;
   checkHeader: { name: string; result: string; details: string };
   footer: (info: FooterInfo) => string;
@@ -141,6 +163,16 @@ export interface Messages {
     lockfileBlocked: (reason: string) => string;
     committed: (shortSha: string, url: string) => string;
     commitFailed: (reason: string) => string;
+    /** Why the edits Lyzard wrote cannot be pushed, as the reason of `commitFailed`. */
+    editProblem: Record<EditProblem, string>;
+    /** The change touches protected files: it went to its own pull request, waits under the finding, or is only shown here. */
+    changeProposed: (pull: number, asAuthor: boolean) => string;
+    pullFailed: (reason: string) => string;
+    changePrepared: string;
+    changeByHand: string;
+    /** Ticked "apply this change" (with its option), or the change it named is no longer the one waiting. */
+    changePicked: (author: string, option: number) => string;
+    changeStale: string;
     cannotCommitFork: string;
     cannotCommitPermission: string;
     needsWriteAccess: string;
@@ -190,6 +222,23 @@ export function formatUsd(usd: number, language: Language): string {
 }
 
 const en: Messages = {
+  changePull: {
+    target: (pull, branch) => `Merging this brings the change into \`${branch}\`, the branch of #${pull}.`,
+    sandboxHeading: 'Tried in an isolated copy',
+    notRun: 'This change was not run before opening the pull request, and no lockfile was updated. Check that CI passes.',
+    lockUpdated: (paths) => `Updated to match: ${paths}.`,
+    lockProblem: {
+      unsupported: '⚠️ The lockfile was not updated: Lyzard only does it for npm, pnpm and Bun (`bun.lock`). Install the dependencies and push it to this branch.',
+      failed: '⚠️ The lockfile could not be updated. Install the dependencies and push it to this branch.',
+    },
+    installFailed: '⚠️ The dependencies could not be installed there, so the checks did not run. The isolated copy has no credentials: private packages fail this way. Check that CI passes.',
+    checksFailed: 'Some checks failed there. It has no secrets, database or internet, so a failure may come from that: compare with CI.',
+    noChecks: 'There were no checks to run there: look at CI.',
+    incomplete: '⚠️ The run stopped before the end (out of time or memory).',
+    outputOf: (name) => `Output of ${name}`,
+    footer: (author, asAuthor) => (asAuthor ? `Written by Lyzard at the request of ${author}, who opened it through Lyzard.` : `Opened by Lyzard at the request of ${author}. To have the next ones opened in your name, sign in to the Lyzard dashboard with GitHub.`),
+    notHeld: (pull) => `Lyzard could not hold #${pull} from auto-merge, so it closed it`,
+  },
   title: '🦎 Lyzard',
   reviewing: '⏳ Reviewing the latest changes…',
   paused: '⏸️ Automatic reviews are paused on this pull request.',
@@ -242,6 +291,9 @@ const en: Messages = {
   optionRunning: (option) => `⏳ Applying option ${option}…`,
   optionApplied: (option, sha) => `✅ Option ${option} applied in ${sha}`,
   optionNotApplied: (option) => `⚠️ Option ${option} was not pushed: see Lyzard's reply. Tick one again to retry.`,
+  optionProposed: (option, pull) => `🔀 Option ${option} is in its own pull request: #${pull}. Merge it to bring it here, or tick another option.`,
+  optionPrepared: (option) => `📝 Option ${option} is ready but not pushed: CI would run it as soon as the pull request opens. Read the diff first:`,
+  actionApplyChange: '**Open a pull request with this change**',
   fixInDashboard: 'The fix also changes other places: apply it from the Lyzard comment of this pull request.',
   fixProblem: {
     'no-answer': 'Lyzard did not answer for this finding.',
@@ -300,6 +352,7 @@ const en: Messages = {
     rerunRefused: 'GitHub refused the re-run',
     commitError: 'unexpected error while committing',
     ciWriteNothing: 'Lyzard pushed nothing: see its reply. Tick it again to retry',
+    ciWriteProposed: (pull) => `the fix is in its own pull request, #${pull}: merge it there`,
   },
   appliedFinding: (sha) => `✅ Fixed in ${sha}`,
   checkHeader: { name: 'Check', result: 'Result', details: 'Details' },
@@ -377,6 +430,17 @@ const en: Messages = {
     lockfileBlocked: (reason) => `I can't regenerate the lockfile: ${reason}. I only do it for npm lockfiles from the public registry, without workspaces, overrides or dependencies from URLs, git or files; run \`npm install\` and push it yourself.`,
     committed: (sha, url) => `Pushed [${sha}](${url}).`,
     commitFailed: (reason) => `⚠️ I could not push the change: ${reason}`,
+    editProblem: {
+      mismatch: 'the proposed change does not match the current code',
+      secret: 'the proposed change contains something that looks like a credential',
+      protected: 'it changes files that CI or the build runs on its own (manifests, lockfiles, workflows, build files), and I cannot show it whole for you to approve. Make it by hand',
+    },
+    changeProposed: (pull, asAuthor) => `🔀 This changes files that CI or the build runs on its own, so it goes in its own pull request${asAuthor ? ', opened in your name' : ''}: #${pull}. Merge it to bring the change here.`,
+    pullFailed: (reason) => `⚠️ I could not open the pull request: ${reason}`,
+    changePrepared: '📝 Not pushed yet: CI would run this change as soon as its pull request opens, so a person reads it first. The diff is under the finding: tick **Open a pull request with this change** there.',
+    changeByHand: '📝 Not pushed: this changes files that CI or the build runs on its own (manifests, lockfiles, workflows, build files), so a person makes it. Here is the change:',
+    changePicked: (author, option) => `☑️ ${author} approved the change prepared for option ${option}.`,
+    changeStale: 'That change no longer applies: the branch or the picked option changed since I prepared it. Tick the option again for a new one.',
     cannotCommitFork:
       'This pull request comes from a fork, so I cannot push to its branch. Here is the change instead.',
     cannotCommitPermission:
@@ -432,6 +496,23 @@ const en: Messages = {
 };
 
 const es: Messages = {
+  changePull: {
+    target: (pull, branch) => `Al mergearlo, el cambio entra en \`${branch}\`, la rama de #${pull}.`,
+    sandboxHeading: 'Probado en una copia aislada',
+    notRun: 'Este cambio no se ejecutó antes de abrir el pull request y no se actualizó ningún lockfile. Revisá que el CI pase.',
+    lockUpdated: (paths) => `Actualizado para que coincida: ${paths}.`,
+    lockProblem: {
+      unsupported: '⚠️ El lockfile no se actualizó: Lyzard solo lo hace para npm, pnpm y Bun (`bun.lock`). Instalá las dependencias y subilo a esta rama.',
+      failed: '⚠️ No se pudo actualizar el lockfile. Instalá las dependencias y subilo a esta rama.',
+    },
+    installFailed: '⚠️ Ahí no se pudieron instalar las dependencias, así que los chequeos no corrieron. La copia aislada no tiene credenciales: los paquetes privados fallan así. Revisá que el CI pase.',
+    checksFailed: 'Algunos chequeos fallaron ahí. No tiene secretos, base de datos ni internet, así que la falla puede venir de eso: comparalo con el CI.',
+    noChecks: 'No había chequeos para correr ahí: mirá el CI.',
+    incomplete: '⚠️ La ejecución se cortó antes de terminar (por tiempo o memoria).',
+    outputOf: (name) => `Salida de ${name}`,
+    footer: (author, asAuthor) => (asAuthor ? `Escrito por Lyzard a pedido de ${author}, que lo abrió a través de Lyzard.` : `Abierto por Lyzard a pedido de ${author}. Para que los próximos salgan a tu nombre, iniciá sesión con GitHub en el panel de Lyzard.`),
+    notHeld: (pull) => `Lyzard no pudo frenar el merge automático de #${pull}, así que lo cerró`,
+  },
   title: '🦎 Lyzard',
   reviewing: '⏳ Revisando los últimos cambios…',
   paused: '⏸️ Las revisiones automáticas están pausadas en este pull request.',
@@ -484,6 +565,9 @@ const es: Messages = {
   optionRunning: (option) => `⏳ Aplicando la opción ${option}…`,
   optionApplied: (option, sha) => `✅ Opción ${option} aplicada en ${sha}`,
   optionNotApplied: (option) => `⚠️ La opción ${option} no se subió: mirá la respuesta de Lyzard. Marcá una de nuevo para reintentar.`,
+  optionProposed: (option, pull) => `🔀 La opción ${option} está en su propio pull request: #${pull}. Mergealo para traerla acá, o marcá otra opción.`,
+  optionPrepared: (option) => `📝 La opción ${option} está lista pero sin subir: el CI la ejecutaría apenas se abra el pull request. Leé el diff primero:`,
+  actionApplyChange: '**Abrir un pull request con este cambio**',
   fixInDashboard: 'El arreglo también cambia otros lugares: aplicalo desde el comentario de Lyzard de este pull request.',
   fixProblem: {
     'no-answer': 'Lyzard no respondió por este hallazgo.',
@@ -542,6 +626,7 @@ const es: Messages = {
     rerunRefused: 'GitHub rechazó volver a correrlos',
     commitError: 'error inesperado al hacer el commit',
     ciWriteNothing: 'Lyzard no subió nada: mirá su respuesta. Marcalo de nuevo para reintentar',
+    ciWriteProposed: (pull) => `el arreglo está en su propio pull request, #${pull}: mergealo ahí`,
   },
   appliedFinding: (sha) => `✅ Arreglado en ${sha}`,
   checkHeader: { name: 'Chequeo', result: 'Resultado', details: 'Detalle' },
@@ -620,6 +705,17 @@ const es: Messages = {
     lockfileBlocked: (reason) => `No puedo regenerar el lockfile: ${reason}. Solo lo hago con lockfiles de npm del registry público, sin workspaces, overrides ni dependencias de URLs, git o archivos; corré \`npm install\` y subilo vos.`,
     committed: (sha, url) => `Subí [${sha}](${url}).`,
     commitFailed: (reason) => `⚠️ No pude subir el cambio: ${reason}`,
+    editProblem: {
+      mismatch: 'el cambio propuesto no coincide con el código actual',
+      secret: 'el cambio propuesto contiene algo que parece una credencial',
+      protected: 'cambia archivos que el CI o el build ejecutan solos (manifiestos, lockfiles, workflows, archivos de build) y no puedo mostrarlo entero para que lo apruebes. Hacelo a mano',
+    },
+    changeProposed: (pull, asAuthor) => `🔀 Esto cambia archivos que el CI o el build ejecutan solos, así que va en su propio pull request${asAuthor ? ', abierto a tu nombre' : ''}: #${pull}. Mergealo para traer el cambio acá.`,
+    pullFailed: (reason) => `⚠️ No pude abrir el pull request: ${reason}`,
+    changePrepared: '📝 Todavía no lo subí: el CI ejecutaría este cambio apenas se abra su pull request, así que primero lo lee una persona. El diff está debajo del hallazgo: marcá **Abrir un pull request con este cambio** ahí.',
+    changeByHand: '📝 No lo subí: cambia archivos que el CI o el build ejecutan solos (manifiestos, lockfiles, workflows, archivos de build), así que lo hace una persona. Este es el cambio:',
+    changePicked: (author, option) => `☑️ ${author} aprobó el cambio preparado para la opción ${option}.`,
+    changeStale: 'Ese cambio ya no aplica: la rama o la opción elegida cambiaron desde que lo preparé. Marcá la opción de nuevo para tener uno nuevo.',
     cannotCommitFork:
       'Este pull request viene de un fork, así que no puedo subir commits a su rama. Te dejo el cambio acá.',
     cannotCommitPermission:

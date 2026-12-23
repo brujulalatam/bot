@@ -8,8 +8,9 @@ import { runDashboardActions } from '@/jobs/actions';
 import { handleMention } from '@/jobs/mention';
 import { REVIEW_LABEL, ensureReviewLabel, requestManualReview } from '@/jobs/request';
 import { reviewPullRequest } from '@/jobs/review';
-import { FakeGitHub, base64, fakeLlm, testDeps } from '@test/helpers';
-import { HEAD, NEW_COMMIT, REVIEW_OUTPUT, setup } from '@test/pr-fixture';
+import type { SandboxReport } from '@/sandbox/client';
+import { FakeGitHub, FakeStatus, base64, fakeLlm, testDeps } from '@test/helpers';
+import { HEAD, NEW_COMMIT, PATCH, REVIEW_OUTPUT, setup } from '@test/pr-fixture';
 
 
 describe('review job', () => {
@@ -321,6 +322,176 @@ describe('options of a finding that needs a person', () => {
   it('takes the only finding with options when the conversation names none', async () => {
     await handleMention(context, { kind: 'issue', commentId: 603, author: 'dev', request: 'option 3' });
     expect(llm.calls.at(-1)!.prompt).toContain('Chosen option 3: Everyone. Leave it as is.');
+  });
+
+  describe('that changes files CI or the build run on their own', () => {
+    const MANIFEST = '{\n  "scripts": {\n    "test": "vitest"\n  },\n  "overrides": {\n    "domutils": "^4.1.2",\n    "ws": "8.23.0"\n  }\n}\n';
+    const WITHOUT = MANIFEST.replace('    "domutils": "^4.1.2",\n', '');
+    const DROP_OVERRIDE = { reply: 'Dropped the `domutils` override.', edits: [{ path: 'package.json', find: '    "domutils": "^4.1.2",\n', replace: '' }], commit_message: 'Drop the domutils override' };
+    const CHANGE_SCRIPT = { reply: 'Runs once.', edits: [{ path: 'package.json', find: '"vitest"', replace: '"vitest run"' }], commit_message: 'Run the tests once' };
+    const REPORT: SandboxReport = {
+      lockfiles: [{ path: 'package-lock.json', content: 'new lock\n' }],
+      lockProblem: null,
+      lockDetail: '',
+      checks: [
+        { name: 'install', ok: true, seconds: 4, output: '' },
+        { name: 'test', ok: false, seconds: 9, output: 'boom <!-- lyzard:x --> @dev' },
+      ],
+      complete: true,
+    };
+    let manifest: string;
+    let person: FakeGitHub;
+    let opened: Array<{ by: 'person' | 'lyzard'; head: string; base: string; title: string; body: string }>;
+    let trees: Array<{ by: string; tree: Array<{ path: string; content: string }> }>;
+    let labelled: unknown[];
+    let sandboxed: unknown[];
+
+    /** Everything opening a pull request needs, recording who did it. */
+    const opens = (gh: FakeGitHub, by: 'person' | 'lyzard') =>
+      gh
+        .override('POST /repos/acme/app/git/refs', () => ({}))
+        .override('GET /repos/acme/app/git/ref/*', () => ({ object: { sha: HEAD } }))
+        .override('PATCH /repos/acme/app/git/refs/*', () => ({ object: { sha: NEW_COMMIT } }))
+        .override('POST /repos/acme/app/git/trees', (request) => {
+          trees.push({ by, ...(request.body as { tree: Array<{ path: string; content: string }> }) });
+          return { sha: 'tree3' };
+        })
+        .override('POST /repos/acme/app/pulls', (request) => {
+          opened.push({ by, ...(request.body as { head: string; base: string; title: string; body: string }) });
+          return { number: 12, html_url: 'https://github.com/acme/app/pull/12' };
+        });
+    const withManifest = (gh: FakeGitHub) =>
+      gh
+        .on('GET /repos/acme/app/contents/package.json', () => ({ type: 'file', encoding: 'base64', content: base64(manifest), path: 'package.json' }))
+        .on(`GET /repos/acme/app/git/commits/${HEAD}`, () => ({ sha: HEAD, tree: { sha: 'tree1' } }))
+        .on('GET /repos/acme/app/git/trees/tree1', () => ({ tree: [{ path: 'package.json', type: 'blob', sha: 'blob2', mode: '100644' }] }))
+        .on('POST /repos/acme/app/git/commits', () => ({ sha: NEW_COMMIT, html_url: 'https://github.com/acme/app/commit/d' }));
+
+    beforeEach(async () => {
+      manifest = MANIFEST;
+      opened = [];
+      trees = [];
+      labelled = [];
+      sandboxed = [];
+      withManifest(env.gh)
+        .override('GET /repos/acme/app/pulls/1/files', () => [
+          { filename: 'src/user.ts', status: 'modified', additions: 2, deletions: 1, patch: PATCH },
+          { filename: 'package.json', status: 'modified', additions: 1, deletions: 0, patch: '@@ -5,2 +5,3 @@\n   "overrides": {\n+    "domutils": "^4.1.2",\n     "ws": "8.23.0"' },
+        ])
+        .on('GET /users/dev', () => ({ id: 77, login: 'dev' }))
+        .on(`GET /repos/acme/app/tarball/${HEAD}`, () => [1, 2])
+        .on('POST /repos/acme/app/issues/12/labels', (request) => (labelled.push(request.body), []))
+        .on('POST /repos/acme/app/issues/12/assignees', () => ({}));
+      opens(env.gh, 'lyzard');
+      person = opens(withManifest(new FakeGitHub()), 'person');
+      context.deps.people = { tokenOf: async (id) => (id === 77 ? 'ghu_dev' : null) };
+      context.deps.octokitWith = () => person.octokit();
+      context.deps.sandbox = { run: async (_archive, files) => (sandboxed.push(files), REPORT) };
+      chatOutput = DROP_OVERRIDE;
+    });
+
+    const applyId = () => /lyzard:action:(apply:[a-f0-9]+:[a-f0-9]+)/.exec(inlineEdits.at(-1)!.body)?.[1];
+    const approve = (id: string, author = 'dev') =>
+      handleMention(context, { kind: 'review', commentId: 900, inReplyTo: null, author, request: id.replace(/:/g, ' ').replace('apply', 'apply change'), path: 'src/user.ts', line: 3, source: 'checkbox' });
+
+    it('opens a pull request as the person who picked it, with the lockfile and the checks of the sandbox', async () => {
+      const calls = llm.calls.length;
+      await ticked(1);
+      expect(llm.calls).toHaveLength(calls + 1);
+      expect(sandboxed).toEqual([[{ path: 'package.json', content: WITHOUT }]]);
+      expect(trees).toMatchObject([{ by: 'person', tree: [{ path: 'package.json', content: WITHOUT }, { path: 'package-lock.json', content: 'new lock\n' }] }]);
+      expect(opened).toMatchObject([{ by: 'person', base: 'feature', title: 'Owners only' }]);
+      expect(opened[0]!.head).toMatch(/^lyzard\/change-[0-9a-f]{12}-/);
+      const { body } = opened[0]!;
+      expect(body).toContain('Dropped the `domutils` override.');
+      expect(body).toContain('Updated to match: `package-lock.json`.');
+      expect(body).toContain('- ✅ `install` (4 s)\n- ❌ `test` (9 s)');
+      expect(body).not.toContain('<!--');
+      expect(labelled).toEqual([{ labels: ['lyzard-hold'] }]);
+
+      expect(replies.at(-1)!.body).toContain('opened in your name: #12');
+      expect(inlineEdits.at(-1)!.body).toContain('🔀 Option 1 is in its own pull request: #12');
+      expect(findingOf()).toMatchObject({ status: 'open', chosenOption: { option: 1, state: 'proposed', pull: { number: 12 } } });
+    });
+
+    it.each([
+      ['they never signed in', () => void (context.deps.people = { tokenOf: async () => null })],
+      ['the backend is down', () => void (context.deps.people = { tokenOf: async () => Promise.reject(new Error('down')) })],
+      ['GitHub refuses their token', () => void person.override('POST /repos/acme/app/pulls', () => new FakeStatus(403, 'SSO'))],
+    ])('opens it as Lyzard when %s', async (_why, arrange) => {
+      arrange();
+      await ticked(1);
+      expect(opened).toMatchObject([{ by: 'lyzard' }]);
+      expect(opened[0]!.body).toContain('sign in to the Lyzard dashboard');
+      expect(replies.at(-1)!.body).toContain('its own pull request: #12');
+      expect(env.gh.sent('POST', '/issues/12/assignees')).toHaveLength(1);
+    });
+
+    it('says so when nothing ran it', async () => {
+      context.deps.sandbox = null;
+      await ticked(1);
+      expect(trees[0]!.tree).toHaveLength(1);
+      expect(opened[0]!.body).toContain('was not run before opening');
+    });
+
+    it('does not leave a pull request that could merge on its own without the hold label', async () => {
+      env.gh
+        .override('POST /repos/acme/app/issues/12/labels', () => new FakeStatus(403, 'no'))
+        .on('PATCH /repos/acme/app/pulls/12', () => ({}))
+        .override('GET /repos/acme/app/contents/.lyzard.yml', () => ({ type: 'file', encoding: 'base64', content: base64('merge:\n  auto: true\n'), path: '.lyzard.yml' }));
+      await ticked(1);
+      expect(env.gh.sent('PATCH', '/pulls/12')).toMatchObject([{ body: { state: 'closed' } }]);
+      expect(findingOf().chosenOption).toMatchObject({ state: 'failed' });
+    });
+
+    it('waits for a person to read a change CI would run, then opens exactly that one', async () => {
+      chatOutput = CHANGE_SCRIPT;
+      await ticked(1);
+      const calls = llm.calls.length;
+      expect(opened).toHaveLength(0);
+      expect(sandboxed).toHaveLength(0);
+      expect(replies.at(-1)!.body).toContain('a person reads it first');
+      for (const body of [inlineEdits.at(-1)!.body, env.comments[0]!.body]) {
+        expect(body).toContain('+    "test": "vitest run"');
+        expect(body).toContain(`<!-- lyzard:action:${applyId()} -->`);
+        expect(body).toContain(`lyzard:action:option:${findingOf().id}:2 -->`);
+      }
+
+      await approve(applyId()!);
+      expect(llm.calls).toHaveLength(calls);
+      expect(trees[0]!.tree[0]).toMatchObject({ path: 'package.json', content: MANIFEST.replace('"vitest"', '"vitest run"') });
+      expect(opened).toMatchObject([{ by: 'person' }]);
+      expect(findingOf()).toMatchObject({ status: 'open', chosenOption: { option: 1, state: 'proposed', pull: { number: 12 } } });
+      expect(applyId()).toBeUndefined();
+    });
+
+    it('refuses to open it once the file moved, with another digest, or for a reader', async () => {
+      chatOutput = CHANGE_SCRIPT;
+      await ticked(1);
+      const id = applyId()!;
+      await approve(id, 'stranger');
+      await approve(`${id.slice(0, -12)}000000000000`);
+      expect(replies.at(-1)!.body).toContain('no longer applies');
+      expect(findingOf().chosenOption).toMatchObject({ state: 'prepared' });
+
+      manifest = MANIFEST.replace('^4.1.2', '^4.1.3');
+      await approve(id);
+      expect(replies.at(-1)!.body).toContain('no longer applies');
+      expect(opened).toHaveLength(0);
+      expect(findingOf().chosenOption).toMatchObject({ option: 1, state: 'failed' });
+    });
+
+    it('does the same for a plain request, except that a change to read first is only shown', async () => {
+      const ask = () => handleMention(context, { kind: 'issue', commentId: 605, author: 'dev', request: 'change package.json' });
+      await ask();
+      expect(opened).toMatchObject([{ by: 'person', title: 'Drop the domutils override' }]);
+      expect(env.comments.at(-1)!.body).toContain('#12');
+
+      chatOutput = CHANGE_SCRIPT;
+      await ask();
+      expect(opened).toHaveLength(1);
+      expect(env.comments.at(-1)!.body).toContain('so a person makes it. Here is the change:');
+    });
   });
 
   it('keeps the command for collaborators', async () => {

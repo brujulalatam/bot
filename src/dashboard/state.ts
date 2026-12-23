@@ -1,6 +1,7 @@
 import { createHmac, timingSafeEqual } from 'node:crypto';
 import { deflateRawSync, inflateRawSync } from 'node:zlib';
 import type { SearchReplaceEdit } from '@/diff/edits';
+import type { PreparedChange } from '@/fix/store';
 import type { CheckStatus, CiCategory, Severity, Verdict } from '@/i18n/messages';
 import type { Usage } from '@/llm/client';
 import type { SecuritySummary } from '@/security/types';
@@ -21,11 +22,18 @@ export interface HumanOption {
 /**
  * The option a person picked for a finding that needs one. Only one option of a finding is applied: while one
  * runs or after it was pushed, the others are no longer offered; one that pushed nothing lets them pick again.
+ * An option that changes files CI or the build run on their own goes to a pull request of its own (`proposed`).
+ * `prepared`: that change could run code in CI as soon as it is pushed, so `change` waits for a person to read
+ * its diff first.
  */
 export interface ChosenOption {
   option: number;
   by: string;
-  state: 'running' | 'applied' | 'failed';
+  state: 'running' | 'prepared' | 'proposed' | 'applied' | 'failed';
+  /** Only with `prepared`. */
+  change?: PreparedChange;
+  /** Only with `proposed`. */
+  pull?: { number: number; url: string };
   sha: string | null;
   at: string;
 }

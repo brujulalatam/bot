@@ -40,7 +40,14 @@ README.md for features and setup.
   actions pinned to the commit of their tag, `persist-credentials: false`), accepted only if `verifyHardening` finds
   nothing else changed in the parsed workflow. Every other change to a CI or build file is a `PreparedChange` (see
   `prepareChange` in `src/fix/engine.ts`): kept with its diff, committed only by a person's "apply" pick and only if
-  the stored edits still give the stored diff on the branch (`changeDiff`).
+  the stored edits still give the stored diff on the branch (`changeDiff`). In a pull request, a change
+  to those files goes to a pull request of its own (`src/jobs/change-pull.ts`), opened as the person who asked with
+  the token the backend keeps for them; the ones `needsReading` holds wait first in the finding's `chosenOption`
+  (`prepared`), whose checkbox carries the digest of the diff it shows (`changeDigest`).
+- `src/sandbox/` — where those changes run first, in containers of their own: `server.ts` (one job, then it exits and
+  compose restarts it empty), `proxy.ts` (its only way out), `plan.ts` (lockfiles and commands) and `client.ts` (the
+  bot's side). The image gets only `dist/sandbox`: `server.ts`, `proxy.ts` and what they import may use Node's own
+  modules and nothing else. Whatever the sandbox answers is untrusted.
 - `src/dashboard/` — the single dashboard comment: render, signed state, checkbox actions, store (records on the
   ledger, writes the comment, then sends a `PullStatus` summary to the backend).
 - `src/github/` — thin Octokit helpers (files, commits via the Git Data API, checks, threads) and `github-app.ts`

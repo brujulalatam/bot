@@ -6,6 +6,8 @@ export type DashboardAction =
   | { kind: 'fix'; findingId: string }
   /** Option `option` (from 1) of a finding that only a person can resolve. */
   | { kind: 'option'; findingId: string; option: number }
+  /** The change Lyzard prepared for a picked option; `digest` names the exact diff the person read. */
+  | { kind: 'apply'; findingId: string; digest: string }
   | { kind: 'fix-all' }
   | { kind: 'ci-fix'; groupId: string }
   /** A code-caused CI failure the analysis gave no edits for: Lyzard writes the fix it suggested. */
@@ -19,6 +21,8 @@ export function actionId(action: DashboardAction): string {
       return `fix:${action.findingId}`;
     case 'option':
       return `option:${action.findingId}:${action.option}`;
+    case 'apply':
+      return `apply:${action.findingId}:${action.digest}`;
     case 'fix-all':
       return 'fix-all';
     case 'ci-fix':
@@ -32,12 +36,15 @@ export function actionId(action: DashboardAction): string {
   }
 }
 
+const APPLY_ID = /^apply:([a-f0-9]{6,40}):([a-f0-9]{12})$/;
 const OPTION_ID = /^option:([a-f0-9]{6,40}):([1-9])$/;
 
 export function parseActionId(id: string): DashboardAction | null {
   if (id === 'fix-all') return { kind: 'fix-all' };
   const option = OPTION_ID.exec(id);
   if (option) return { kind: 'option', findingId: option[1]!, option: Number(option[2]) };
+  const apply = APPLY_ID.exec(id);
+  if (apply) return { kind: 'apply', findingId: apply[1]!, digest: apply[2]! };
   if (id === 'review') return { kind: 'review' };
   const [kind, value] = id.split(':', 2);
   if (!value) return null;

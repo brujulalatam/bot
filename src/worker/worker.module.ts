@@ -15,6 +15,7 @@ import type { StateLedger } from '@/ledger/types';
 import { LLM_CLIENT, type LlmClient } from '@/llm/client';
 import { LlmModule } from '@/llm/llm.module';
 import { ModelRouter } from '@/routing/model-router';
+import { HttpSandbox } from '@/sandbox/client';
 import { runTool } from '@/security/process';
 import { WorkerService } from '@/worker/worker.service';
 
@@ -37,7 +38,7 @@ import { WorkerService } from '@/worker/worker.service';
         fixes: BackendFixStore,
         throttles: BackendThrottleStore,
         pulls: BackendPullStatusStore,
-        installations: BackendClient,
+        backend: BackendClient,
       ): AppDeps => ({
         llm,
         router,
@@ -48,7 +49,9 @@ import { WorkerService } from '@/worker/worker.service';
         fixes,
         throttles,
         pulls,
-        installations,
+        installations: backend,
+        people: { tokenOf: (userId) => backend.userToken(userId) },
+        sandbox: env.SANDBOX_URL ? new HttpSandbox(env.SANDBOX_URL, logger) : null,
         appSlug: github.slug,
         botLogin: `${github.slug}[bot]`,
         mention: `@${github.slug}`,

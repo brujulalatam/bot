@@ -56,8 +56,8 @@ export async function runDashboardActions(context: PrJobContext, ids: string[], 
       await applyCiGroupFix(context, info, state, group);
       continue;
     }
-    // Written by the mention job (`write ci fix`), which the webhook queues instead.
-    if (action.kind === 'ci-write') continue;
+    // Run by the mention job (`write ci fix`, `apply change`), which the webhook queues instead.
+    if (action.kind === 'ci-write' || action.kind === 'apply') continue;
 
     const open = (state.review?.findings ?? []).filter((finding) => finding.status === 'open' && finding.fix !== null);
     const targets = action.kind === 'fix-all' ? open : open.filter((finding) => finding.id === action.findingId);

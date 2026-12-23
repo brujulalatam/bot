@@ -180,6 +180,12 @@ function shrink(state: DashboardState, level: number): DashboardState {
       // Every finding has a fix: they are dropped last, the smallest severities first.
       fix: level >= 4 || (level >= 3 && (finding.severity === 'nit' || finding.severity === 'minor')) ? null : finding.fix,
     }));
+    // A prepared change is only useful whole: without room for it, its option is offered again.
+    for (const finding of level >= 4 ? copy.review.findings : []) {
+      if (finding.chosenOption?.state !== 'prepared') continue;
+      finding.chosenOption.state = 'failed';
+      delete finding.chosenOption.change;
+    }
   }
   if (copy.ci && level >= 2) {
     copy.ci.groups = copy.ci.groups.map((group) => ({ ...group, evidence: truncate(group.evidence, 800) }));

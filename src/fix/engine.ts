@@ -407,6 +407,46 @@ function changesPackageBehaviour(edits: SearchReplaceEdit[], files: Map<string, 
   return false;
 }
 
+const DOCKER_FILE = /^(dockerfile|containerfile)(\..*)?$|\.dockerfile$|^(docker-)?compose(\..*)?\.ya?ml$/i;
+/** package.json maps from a package name to the version that is installed. */
+const VERSION_MAPS = [...DEPENDENCY_MAPS, 'overrides', 'resolutions'];
+
+/**
+ * Whether a person must read these edits before Lyzard pushes them, even to a branch of their own. Opening
+ * a pull request already runs the repository's CI, with its secrets, on what the edits say; a review comes
+ * later. So only changes that add nothing for CI to run go out at once: ordinary files, container files, and
+ * a package.json whose dependencies, overrides or resolutions are removed or set to registry versions.
+ * Workflows, scripts, new packages, hand-written lockfiles and every other build file are read first.
+ */
+export function needsReading(edits: SearchReplaceEdit[], files: Map<string, string>): boolean {
+  const after = applyEdits(edits, files);
+  if (!after) return true;
+  return [...new Set(edits.map((edit) => edit.path))].some((path) => {
+    if (editablePath(path)) return false;
+    const name = path.slice(path.lastIndexOf('/') + 1);
+    if (DOCKER_FILE.test(name)) return /(^|\/)\.[^/]+\//.test(path);
+    return name !== 'package.json' || !onlyVersions(files.get(path) ?? '', after.get(path) ?? '');
+  });
+}
+
+function onlyVersions(before: string, after: string): boolean {
+  const was = parseObject(before);
+  const now = parseObject(after);
+  if (!was || !now) return false;
+  return [...new Set([...Object.keys(was), ...Object.keys(now)])].every((key) => {
+    if (JSON.stringify(was[key]) === JSON.stringify(now[key])) return true;
+    if (!VERSION_MAPS.includes(key)) return false;
+    const old = (was[key] ?? {}) as Record<string, unknown>;
+    const current = now[key] ?? {};
+    if (typeof current !== 'object' || Array.isArray(current)) return false;
+    return Object.entries(current).every(([name, spec]) => {
+      if (JSON.stringify(old[name]) === JSON.stringify(spec)) return true;
+      // A package the project did not have can bring an install script of its own.
+      return isVersionSpec(spec) && (Object.hasOwn(old, name) || !DEPENDENCY_MAPS.includes(key));
+    });
+  });
+}
+
 function parseObject(content: string): Record<string, unknown> | null {
   try {
     const parsed: unknown = JSON.parse(content);

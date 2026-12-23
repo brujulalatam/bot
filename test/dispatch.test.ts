@@ -204,6 +204,25 @@ describe('dispatchJob', () => {
     expect((deps.jobs.jobs[0]!.payload as { mention: object }).mention).not.toHaveProperty('ignoredOptions');
   });
 
+  it('queues an approved change of the finding whose review comment was ticked, and of no other', async () => {
+    const body = (mark: string) =>
+      ['<!-- lyzard:finding:a1b2c3d4 -->', `- [${mark}] Apply <!-- lyzard:action:apply:a1b2c3d4:0123456789ab -->`, `- [${mark}] Apply <!-- lyzard:action:apply:ffffffff:0123456789ab -->`].join('\n');
+    const edited = (login: string) =>
+      event('pull_request_review_comment', {
+        action: 'edited',
+        sender: { login, type: 'User' },
+        pull_request: { number: 7 },
+        comment: { id: 900, body: body('x'), user: { login: 'lyzard[bot]' }, path: 'package.json', line: 3, diff_hunk: '@@' },
+        changes: { body: { from: body(' ') } },
+      });
+    await dispatchJob(edited('reader'), github, deps);
+    expect(queued()).toEqual([]);
+    await dispatchJob(edited('dev'), github, deps);
+    expect(deps.jobs.jobs.map((job) => job.payload)).toMatchObject([
+      { mention: { kind: 'review', commentId: 900, author: 'dev', request: 'apply change a1b2c3d4 0123456789ab', source: 'checkbox' } },
+    ]);
+  });
+
   it('after a merge, cleans up the branch and reconsiders the open pull requests for auto-merge', async () => {
     await dispatchJob(
       event('pull_request', {
