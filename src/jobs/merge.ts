@@ -31,7 +31,7 @@ export interface MergeOptions {
 const PASSING = new Set(['success', 'neutral', 'skipped']);
 
 /** Merge states that are ready: `has_hooks` is clean with pre-receive hooks. */
-const READY_STATES = new Set(['clean', 'has_hooks']);
+export const READY_STATES = new Set(['clean', 'has_hooks']);
 
 /** Merge states worth telling the author about, once per head commit. */
 const REPORTED_STATES = new Set(['dirty', 'blocked', 'behind']);
@@ -47,7 +47,7 @@ const defaultWait = (ms: number): Promise<void> => new Promise((resolve) => setT
 type CheckVerdict = 'passed' | 'pending' | 'failed';
 
 /** Every check run and commit status on the commit, with GitHub Actions suites that have not started any job yet. */
-async function checksVerdict(octokit: Octokit, pr: PrRef, sha: string): Promise<CheckVerdict> {
+export async function checksVerdict(octokit: Octokit, pr: PrRef, sha: string): Promise<CheckVerdict> {
   const runs = await octokit.paginate(octokit.rest.checks.listForRef, {
     owner: pr.owner,
     repo: pr.repo,
@@ -73,7 +73,7 @@ async function checksVerdict(octokit: Octokit, pr: PrRef, sha: string): Promise<
 }
 
 /** GitHub's merge state, polled while it is still computing it. */
-async function mergeState(octokit: Octokit, pr: PrRef, wait: (ms: number) => Promise<void>): Promise<string> {
+export async function mergeState(octokit: Octokit, pr: PrRef, wait: (ms: number) => Promise<void>): Promise<string> {
   for (let attempt = 0; ; attempt += 1) {
     const { data } = await octokit.rest.pulls.get({ owner: pr.owner, repo: pr.repo, pull_number: pr.number });
     if (data.mergeable !== null || attempt >= 3) return data.mergeable === false ? 'dirty' : data.mergeable_state;

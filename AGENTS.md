@@ -23,6 +23,8 @@ README.md for features and setup.
   requests), `project` (whole-project review of a branch), `fix` (fixes findings of a finished report in a pull
   request), `merge` (opt-in automatic merge once the review and
   checks are clean), `branches` (opt-in deletion of merged branches, on merge and in the backend's periodic sweep),
+  `release` (releases the version another repository has to publish for a CI failure to go away: version pull
+  request, merge, tag, CI again; it queues itself between looks and never holds a worker while it waits),
   `prune` (drops stale dashboard action statuses).
 - `src/review/`, `src/ci/`, `src/chat/` — GitHub-independent engines: prompt building, Claude call, output
   normalization. Keep them pure so they stay testable.
@@ -91,6 +93,9 @@ README.md for features and setup.
 - Never trust a dashboard state that did not pass `loadDashboard` (signature + on-chain digest), and record on the
   ledger before writing the comment (`saveDashboard`).
 - Auto-merge holds while the review has open findings in `merge.hold_on`.
+- Writing in another repository (`src/jobs/release.ts`) needs a person who asked and has write access to that one
+  too, checked again right before the merge. The change is computed by code (`src/ci/release.ts`), never by the model,
+  and only the exact commit Lyzard wrote is merged.
 - Claude calls from jobs go through `deps.router.run`, never with a hard-coded model.
 - Put what several requests share (rules, docs, a diff, the project tree) in the request's `context`, which is
   cached, and what changes per request (task, question, files of one part) in `prompt`. Never put anything that

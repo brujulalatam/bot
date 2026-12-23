@@ -42,7 +42,8 @@ export interface ChangePull {
 /** The branch moved since the change was written: its edits no longer give the diff it was shown with. */
 export class StaleChangeError extends Error {}
 
-async function personOctokit(context: PrJobContext, login: string): Promise<Octokit | null> {
+/** GitHub acting as this person; null when they gave no access. */
+export async function personOctokit(context: PrJobContext, login: string): Promise<Octokit | null> {
   const { deps, octokit } = context;
   if (!deps.people) return null;
   try {

@@ -41,6 +41,12 @@ function actionLine(state: DashboardState, id: string, label: string, m: Message
   return `- ${status.commitSha ? m.actionDone(shortSha(status.commitSha)) : m.actionRerunDone}`;
 }
 
+/** Like `actionLine`, for actions that say to tick them again: a failed one keeps its box under the reason. */
+function retryLine(state: DashboardState, id: string, label: string, m: Messages): string {
+  const line = actionLine(state, id, label, m);
+  return state.actions[id]?.state === 'failed' ? `${line}\n${checkbox(id, label)}` : line;
+}
+
 function fixDiff(original: string, replacement: string): string {
   const removed = original === '' ? [] : original.split('\n').map((line) => `-${line}`);
   const added = replacement === '' ? [] : replacement.split('\n').map((line) => `+${line}`);
@@ -106,10 +112,14 @@ function renderCiGroup(group: CiGroupState, state: DashboardState, m: Messages):
   }
   if (group.suggestedFix.trim() !== '') parts.push('', `**${m.suggestedFix}:** ${sanitizeModelText(group.suggestedFix)}`);
   const actions: string[] = [];
-  if (group.category === 'code' && group.edits.length > 0) {
+  if (group.release) {
+    // Releasing the version is the fix: a rewritten pin would only hide that it is missing.
+    const { owner, repo, from, tag } = group.release;
+    actions.push(retryLine(state, actionId({ kind: 'ci-release', groupId: group.id }), m.actionRelease(`${owner}/${repo}`, from, tag), m));
+  } else if (group.category === 'code' && group.edits.length > 0) {
     actions.push(actionLine(state, actionId({ kind: 'ci-fix', groupId: group.id }), m.actionApplyCiFix, m));
   } else if (group.category === 'code' && group.suggestedFix.trim() !== '') {
-    actions.push(actionLine(state, actionId({ kind: 'ci-write', groupId: group.id }), m.actionWriteCiFix, m));
+    actions.push(retryLine(state, actionId({ kind: 'ci-write', groupId: group.id }), m.actionWriteCiFix, m));
   }
   if (group.category !== 'code' && group.runIds.length > 0) {
     actions.push(actionLine(state, actionId({ kind: 'ci-rerun', groupId: group.id }), m.actionRerun, m));

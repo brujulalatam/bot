@@ -18,6 +18,7 @@ export const JOB = {
   mention: 'pr.mention',
   actions: 'pr.actions',
   ci: 'pr.ci',
+  release: 'pr.release',
   branchCleanup: 'repo.branch-cleanup',
   project: 'repo.project',
   fix: 'repo.fix',
@@ -43,6 +44,31 @@ const repoKey = (repo: RepoRef): string => `${repo.owner}/${repo.repo}`.toLowerC
 
 const PrRefSchema = z.object({ owner: z.string().min(1), repo: z.string().min(1), number: z.number().int().positive() });
 const InstallationId = z.number().int().positive();
+
+/** A dependency release Lyzard follows until its tag exists (see `@/jobs/release`). */
+const ReleaseWatchSchema = z.object({
+  /** The CI failure of the pull request it fixes. */
+  groupId: z.string().min(1),
+  release: z.object({
+    name: z.string().min(1),
+    url: z.string().min(1),
+    owner: z.string().min(1),
+    repo: z.string().min(1),
+    tag: z.string().min(1),
+    from: z.string().min(1),
+  }),
+  /** The version pull request in the other repository, with the only commit Lyzard may merge; null when the tag was there. */
+  pull: z.object({ number: z.number().int().positive(), headSha: z.string().min(1) }).nullable(),
+  /** The person who asked, whose access to the other repository allows the merge. */
+  author: z.string().min(1),
+  polls: z.number().int().min(0),
+  /** Epoch milliseconds. */
+  deadline: z.number().int().positive(),
+  /** A person has to merge it: Lyzard only watches. */
+  handedOff: z.boolean(),
+});
+
+export type ReleaseWatch = z.infer<typeof ReleaseWatchSchema>;
 
 export const PAYLOADS = {
   [JOB.githubEvent]: z.object({
@@ -77,6 +103,7 @@ export const PAYLOADS = {
   }),
   [JOB.actions]: z.object({ installationId: InstallationId, pr: PrRefSchema, actionIds: z.array(z.string().min(1)).min(1), requestedBy: z.string().min(1) }),
   [JOB.ci]: z.object({ installationId: InstallationId, pr: PrRefSchema }),
+  [JOB.release]: z.object({ installationId: InstallationId, pr: PrRefSchema, watch: ReleaseWatchSchema }),
   [JOB.branchCleanup]: z.object({
     installationId: InstallationId,
     repo: z.object({ owner: z.string().min(1), repo: z.string().min(1) }),
@@ -146,6 +173,15 @@ export const ciJob = (installationId: number, pr: PrRef): EnqueueRequest => ({
   delayMs: CI_DEBOUNCE_MS,
   debounce: true,
   maxAttempts: 3,
+});
+
+export const releaseJob = (installationId: number, pr: PrRef, watch: ReleaseWatch, delayMs: number): EnqueueRequest => ({
+  type: JOB.release,
+  serialKey: prSerialKey(pr),
+  coalesce: `release:${repoKey(watch.release)}@${watch.release.tag}`,
+  payload: { installationId, pr, watch },
+  delayMs,
+  maxAttempts: 5,
 });
 
 export const branchCleanupJob = (installationId: number, repo: RepoRef, defaultBranch: string, branch: MergedBranch): EnqueueRequest => ({

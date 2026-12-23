@@ -69,6 +69,7 @@ merge:
   delete_branch: true
   hold_on: [critical, major, minor, nit] # open findings of these severities keep the PR open (default: all)
   hold_label: lyzard-hold # never merge PRs with this label automatically
+  releases: true # merge the version PR of a release that a person with write access here asked for
 
 cleanup:
   merged_branches: false # delete the branch of every merged PR (merged by Lyzard or by hand) and sweep old merged branches daily;
