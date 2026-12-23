@@ -260,6 +260,31 @@ describe('releasing a dependency from a CI failure', () => {
     expect(s.env.gh.sent('DELETE', '/web/')).toHaveLength(0);
   });
 
+  it.each([
+    ['takes up its own pull request again', [], true],
+    ['refuses one that changes anything else', ['.github/workflows/release.yml'], false],
+  ])('on a retry, %s', async (_name, extra, adopted) => {
+    const s = releaseSetup();
+    await analyzeCiFailures(s.context, { force: false, applyFix: false });
+    s.state.branch = true;
+    const plan = planRelease('@acme/web', 'v2.0.0', FILES)!;
+    s.env.gh
+      .on('GET /repos/acme/web/pulls', () => [{ number: 3, head: { sha: BUMP } }])
+      .on('GET /repos/acme/web/pulls/3/files', () =>
+        [...plan.writes.map(({ path }) => path), ...plan.removes, ...extra].map((filename) => ({ filename, status: 'modified', additions: 1, deletions: 1 })),
+      )
+      .override('GET /repos/acme/web/contents/*', (request, url) => {
+        const path = request.path.slice('/repos/acme/web/contents/'.length);
+        if (path === '.changeset') return Object.keys({ [CHANGESET.path]: 1, '.changeset/config.json': 1 }).map((name) => ({ type: 'file', path: name }));
+        const before: Record<string, string> = { 'package.json': FILES.packageJson, '.changeset/config.json': FILES.changesetConfig, [CHANGESET.path]: CHANGESET.content };
+        const text = url.searchParams.get('ref') === BUMP ? plan.writes.find((write) => write.path === path)?.content : before[path];
+        return text === undefined ? undefined : { type: 'file', encoding: 'base64', content: base64(text), path };
+      });
+    await s.tick();
+    expect(s.deps.jobs.jobs).toHaveLength(adopted ? 1 : 0);
+    expect(s.env.comments.at(-1)!.body).toContain(adopted ? 'acme/web#3' : 'already exists there');
+  });
+
   it('offers nothing for an unrelated failure, a tag that exists, or a private repository the origin or the author may not see', async () => {
     for (const options of [{ log: 'TypeError: x is undefined' }, { originPrivate: false }, { access: 'none' }]) {
       const s = releaseSetup(options);

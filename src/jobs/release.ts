@@ -7,7 +7,7 @@ import { actionId } from '@/dashboard/actions';
 import type { ActionStatus } from '@/dashboard/state';
 import { loadDashboard, saveDashboard } from '@/dashboard/store';
 import { CommitError, type FileChange, type FileRemoval, commitChanges } from '@/github/commit';
-import { getFileText, getLargeFileText, listDirectory } from '@/github/files';
+import { getFileText, getLargeFileText, listDirectory, listPrFiles } from '@/github/files';
 import { hasReadAccess, hasWriteAccess } from '@/github/permissions';
 import { loadRepoConfig } from '@/github/repo-context';
 import { type Octokit, type PrRef, type PullRequestInfo, type RepoRef, fetchPullRequest, isStatus, prKey } from '@/github/types';
@@ -96,8 +96,7 @@ export async function findDependencyRelease(
         // Nor may a pull request use Lyzard's access to look into a repository its author cannot read.
         if (target.private && !(await hasReadAccess(octokit, { owner, repo }, info.author))) continue;
         if ((await tagCommit(octokit, pin, tag)) !== null) continue;
-        const planned = await planAt(octokit, { owner, repo }, pin.name, tag, target.default_branch);
-        if (planned) return { ...pin, from: planned.plan.from };
+        if (await planAt(octokit, { owner, repo }, pin.name, tag, target.default_branch)) return pin;
       }
     }
   } catch (error) {
@@ -159,6 +158,10 @@ async function adoptPull(octokit: Octokit, repo: RepoRef, branch: string, planne
   const { data } = await octokit.rest.pulls.list({ ...repo, state: 'open', head: `${repo.owner}:${branch}`, base: planned.defaultBranch, per_page: 1 });
   const found = data[0];
   if (!found) return null;
+  // Nothing besides the planned files: anything else in it would be merged with the access of the person who asked.
+  const planPaths = new Set([...planned.plan.writes.map(({ path }) => path), ...planned.plan.removes]);
+  const files = await listPrFiles(octokit, { ...repo, number: found.number });
+  if (files.length !== planPaths.size || files.some((file) => !planPaths.has(file.path) || file.previousPath !== null)) return null;
   for (const { path, content } of planned.plan.writes) {
     if ((await getFileText(octokit, repo, path, found.head.sha)) !== content) return null;
   }

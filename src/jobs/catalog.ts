@@ -55,7 +55,6 @@ const ReleaseWatchSchema = z.object({
     owner: z.string().min(1),
     repo: z.string().min(1),
     tag: z.string().min(1),
-    from: z.string().min(1),
   }),
   /** The version pull request in the other repository, with the only commit Lyzard may merge; null when the tag was there. */
   pull: z.object({ number: z.number().int().positive(), headSha: z.string().min(1) }).nullable(),

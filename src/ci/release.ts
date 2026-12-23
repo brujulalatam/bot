@@ -9,11 +9,11 @@ export interface GitPin extends RepoRef {
   tag: string;
 }
 
-/** A version to release in another repository so that a pinned tag exists. */
-export interface DependencyRelease extends GitPin {
-  /** The version the repository's default branch has now. */
-  from: string;
-}
+/**
+ * A version to release in another repository so that a pinned tag exists. Kept in the dashboard comment, which
+ * everyone who sees the pull request can decode: it holds only what the package.json there already says.
+ */
+export type DependencyRelease = GitPin;
 
 export interface ReleaseFiles {
   packageJson: string;
