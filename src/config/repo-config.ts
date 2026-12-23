@@ -135,6 +135,11 @@ export const RepoConfigSchema = z
         hold_on: z.array(SeveritySchema).default(['critical', 'major', 'minor', 'nit']),
         /** Pull requests with this label are never merged automatically. */
         hold_label: z.string().min(1).default('lyzard-hold'),
+        /**
+         * Merge the version pull request Lyzard opens here when a person with write access to this
+         * repository asks for a release another repository needs. Off: Lyzard opens it, a person merges it.
+         */
+        releases: z.boolean().default(true),
       })
       .prefault({}),
     cleanup: z

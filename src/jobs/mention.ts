@@ -25,6 +25,7 @@ import { blockingChoice, canAwaitApproval, changeDigest } from '@/review/human-n
 import { FINDING_MARKER, renderInlineComment } from '@/review/inline';
 import { type ChangePull, StaleChangeError, openChangePull } from '@/jobs/change-pull';
 import { analyzeCiFailures } from '@/jobs/ci';
+import { startRelease } from '@/jobs/release';
 import { collectSourceFiles, reviewPullRequest } from '@/jobs/review';
 import { createSensitivityCheck, diffStats, looksLikeChangeRequest } from '@/routing/signals';
 
@@ -645,6 +646,9 @@ export async function handleMention(context: PrJobContext, mention: Mention): Pr
         return;
       case 'ci-write':
         await writeCiFix(context, mention, info, writer, m, command.groupId);
+        return;
+      case 'release':
+        await reply(context, mention, await startRelease(context, info, command.groupId, mention.author, m));
         return;
       case 'lockfile':
         await updateLockfile(context, mention, info, m);

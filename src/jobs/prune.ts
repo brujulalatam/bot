@@ -10,7 +10,7 @@ export function pruneActions(state: DashboardState): void {
     const keep =
       action !== null &&
       ((action.kind === 'fix' && findingIds.has(action.findingId)) ||
-        ((action.kind === 'ci-fix' || action.kind === 'ci-rerun') && groupIds.has(action.groupId)));
+        ((action.kind === 'ci-fix' || action.kind === 'ci-rerun' || action.kind === 'ci-write' || action.kind === 'ci-release') && groupIds.has(action.groupId)));
     if (!keep) delete state.actions[id];
   }
 }

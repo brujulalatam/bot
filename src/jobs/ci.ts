@@ -14,6 +14,7 @@ import { type PullRequestInfo, fetchPullRequest } from '@/github/types';
 import { describeLlmError } from '@/llm/client';
 import { prepareDiffContext } from '@/review/context';
 import { collectSourceFiles } from '@/jobs/review';
+import { findDependencyRelease } from '@/jobs/release';
 import { pruneActions } from '@/jobs/prune';
 import { createSensitivityCheck, diffStats } from '@/routing/signals';
 
@@ -124,6 +125,13 @@ export async function analyzeCiFailures(context: PrJobContext, options: CiOption
           writesCode && analysis.invalidFixes > 0 ? `${analysis.invalidFixes} proposed fix(es) did not apply to the code` : null,
       },
     );
+    // A version nobody released yet is found by code, not by the model, and offered instead of its edits.
+    const manifests = files.map((file) => file.path).filter((path) => /(^|\/)package\.json$/.test(path));
+    for (const group of groups) {
+      const own = failures.filter((failure) => group.jobs.includes(failure.name));
+      const release = await findDependencyRelease(context, info, own, manifests);
+      if (release) Object.assign(group, { release, edits: [], commitMessage: null });
+    }
     handle.state.ci = {
       sha: info.headSha,
       at: new Date().toISOString(),

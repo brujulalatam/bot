@@ -6,6 +6,8 @@ export type Command =
   | { kind: 'fix-ci' }
   /** Write the fix the CI analysis suggested for one of its groups (its checkbox runs this). */
   | { kind: 'ci-write'; groupId: string }
+  /** Release the version a CI failure needs from another repository (its checkbox runs this). */
+  | { kind: 'release'; groupId?: string }
   /** Regenerate package-lock.json for the pull request's package.json changes. */
   | { kind: 'lockfile' }
   /** Apply option `option` (from 1) of a finding that needs a person; `ref` is the finding id, or a prefix of it. */
@@ -58,6 +60,8 @@ export function parseCommand(request: string): Command {
   if (['fix ci', 'fix the ci', 'arreglá el ci', 'arregla el ci', 'arreglar ci'].includes(normalized)) return { kind: 'fix-ci' };
   const ciWrite = /^write ci fix ([0-9a-f]{8})$/.exec(normalized);
   if (ciWrite) return { kind: 'ci-write', groupId: ciWrite[1]! };
+  const release = /^(?:release dependency|public[aá]r? (?:la )?dependencia)(?: ([0-9a-f]{8}))?$/.exec(normalized);
+  if (release) return { kind: 'release', ...(release[1] ? { groupId: release[1] } : {}) };
   const applyChange = /^apply change ([0-9a-f]{6,40}) ([0-9a-f]{12})$/.exec(normalized);
   if (applyChange) return { kind: 'apply-change', findingId: applyChange[1]!, digest: applyChange[2]! };
   if (/^(?:update|regenerate|sync|fix|actualiz[aá]r?|regener[aá]r?|arregl[aá]r?)\s+(?:the\s+|el\s+)?(?:lockfile|lock file|package-lock(?:\.json)?)$/.test(normalized)) return { kind: 'lockfile' };

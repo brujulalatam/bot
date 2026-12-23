@@ -1,5 +1,6 @@
 import { createHmac, timingSafeEqual } from 'node:crypto';
 import { deflateRawSync, inflateRawSync } from 'node:zlib';
+import type { DependencyRelease } from '@/ci/release';
 import type { SearchReplaceEdit } from '@/diff/edits';
 import type { PreparedChange } from '@/fix/store';
 import type { CheckStatus, CiCategory, Severity, Verdict } from '@/i18n/messages';
@@ -106,6 +107,8 @@ export interface CiGroupState {
   suggestedFix: string;
   edits: SearchReplaceEdit[];
   commitMessage: string | null;
+  /** The version another repository has to release for this failure to go away; Lyzard can do it when asked. */
+  release?: DependencyRelease;
   /** Workflow runs to re-run for this group. */
   runIds: number[];
 }

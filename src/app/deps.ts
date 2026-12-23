@@ -60,6 +60,8 @@ export interface PrJobContext {
   octokit: Octokit;
   pr: PrRef;
   deps: AppDeps;
+  /** The installation the job runs for; jobs that queue a follow-up need it. */
+  installationId?: number;
 }
 
 export function dashboardContext(context: PrJobContext): DashboardContext {

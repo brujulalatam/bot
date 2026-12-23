@@ -10,6 +10,12 @@ export interface FileChange {
   transform: FileTransform;
 }
 
+/** Takes a file out of the branch; one that is not there is left as is. */
+export interface FileRemoval {
+  path: string;
+  remove: true;
+}
+
 export interface CommitResult {
   sha: string;
   url: string;
@@ -30,7 +36,7 @@ export class WorkflowPermissionError extends CommitError {
   }
 }
 
-const touchesWorkflows = (changes: FileChange[]): boolean => changes.some((change) => /^\.github\/workflows\//.test(change.path));
+const touchesWorkflows = (changes: Array<FileChange | FileRemoval>): boolean => changes.some((change) => /^\.github\/workflows\//.test(change.path));
 
 /** Finds the git mode of a file (keeps executables executable) by walking the tree path. */
 async function fileMode(octokit: Octokit, repo: RepoRef, treeSha: string, path: string): Promise<string> {
@@ -54,7 +60,7 @@ export async function commitChanges(
   octokit: Octokit,
   repo: RepoRef,
   branch: string,
-  changes: FileChange[],
+  changes: Array<FileChange | FileRemoval>,
   message: string,
 ): Promise<CommitResult> {
   for (let attempt = 0; attempt < 2; attempt += 1) {
@@ -66,12 +72,17 @@ export async function commitChanges(
       commit_sha: headSha,
     });
 
-    const entries: Array<{ path: string; mode: '100644' | '100755'; type: 'blob'; content: string }> = [];
+    const entries: Array<{ path: string; mode: '100644' | '100755'; type: 'blob'; content?: string; sha?: null }> = [];
     for (const change of changes) {
       const file = await readPathForWrite(octokit, repo, change.path, headSha);
       // Only a path that does not exist counts as missing: a create must not overwrite what Lyzard cannot read.
       if (file.kind === 'other') throw new CommitError(`${change.path}: not a regular file Lyzard can edit (a directory, symlink or submodule)`);
       const current = file.kind === 'file' ? file.text : null;
+      if ('remove' in change) {
+        // A null SHA takes the path out of the tree.
+        if (current !== null) entries.push({ path: change.path, mode: '100644', type: 'blob', sha: null });
+        continue;
+      }
       const result = change.transform(current);
       if (!result.ok) throw new CommitError(`${change.path}: ${result.reason}`);
       if (result.content === current) continue;

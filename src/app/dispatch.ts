@@ -13,6 +13,7 @@ import { handleMention } from '@/jobs/mention';
 import { runDashboardActions } from '@/jobs/actions';
 import { runFixJob } from '@/jobs/fix';
 import { runProjectJob } from '@/jobs/project';
+import { abandonRelease, runRelease } from '@/jobs/release';
 import { ensureReviewLabels, requestManualReview } from '@/jobs/request';
 import { reviewPullRequest } from '@/jobs/review';
 
@@ -50,6 +51,7 @@ export async function dispatchJob(job: LeasedJob, github: GitHubApp, deps: AppDe
     octokit: await github.getInstallationOctokit(installationId),
     pr,
     deps,
+    installationId,
   });
 
   switch (type) {
@@ -87,6 +89,20 @@ export async function dispatchJob(job: LeasedJob, github: GitHubApp, deps: AppDe
     case JOB.ci: {
       const { installationId, pr } = parsePayload(JOB.ci, job.payload);
       await analyzeCiFailures(await prJob(installationId, pr), { force: false, applyFix: false });
+      return;
+    }
+    case JOB.release: {
+      const { installationId, pr, watch } = parsePayload(JOB.release, job.payload);
+      const context = await prJob(installationId, pr);
+      try {
+        await runRelease(context, watch);
+      } catch (error) {
+        // No retry is coming: without this, the checkbox would say it is still running.
+        if (!isTransient(error) || job.attempts >= job.maxAttempts) {
+          await abandonRelease(context, watch).catch((cause: unknown) => deps.logger.warn({ err: cause }, 'could not record a failed release'));
+        }
+        throw error;
+      }
       return;
     }
     case JOB.branchCleanup: {

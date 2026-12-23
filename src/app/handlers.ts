@@ -224,18 +224,20 @@ export function registerHandlers(webhooks: Webhooks, deps: AppDeps): void {
     for (const pick of pickedOptions(ids)) {
       await deps.jobs.enqueue(mentionJob(installationId, pr, optionMention(pick, payload.sender.login, { kind: 'issue', commentId: payload.comment.id })));
     }
-    // A CI fix to write runs as a chat request (`write ci fix <group>`), which reads and pushes like one.
+    // A CI fix to write runs as a chat request (`write ci fix <group>`), which reads and pushes like one; the
+    // release of a dependency runs as its command too, since it answers with a comment.
     for (const id of ids) {
       const action = parseActionId(id);
-      if (action?.kind !== 'ci-write') continue;
+      if (action?.kind !== 'ci-write' && action?.kind !== 'ci-release') continue;
+      const command = action.kind === 'ci-write' ? 'write ci fix' : 'release dependency';
       const where = { kind: 'issue' as const, commentId: payload.comment.id };
-      await deps.jobs.enqueue(mentionJob(installationId, pr, { ...where, author: payload.sender.login, request: `write ci fix ${action.groupId}`, source: 'checkbox' }));
+      await deps.jobs.enqueue(mentionJob(installationId, pr, { ...where, author: payload.sender.login, request: `${command} ${action.groupId}`, source: 'checkbox' }));
     }
     for (const request of applyRequests(ids)) {
       const where = { kind: 'issue' as const, commentId: payload.comment.id };
       await deps.jobs.enqueue(mentionJob(installationId, pr, { ...where, author: payload.sender.login, request, source: 'checkbox' }));
     }
-    const asMention = new Set(['option', 'apply', 'ci-write']);
+    const asMention = new Set(['option', 'apply', 'ci-write', 'ci-release']);
     const others = ids.filter((id) => id !== 'review' && !asMention.has(parseActionId(id)?.kind ?? ''));
     if (others.length > 0) await deps.jobs.enqueue(actionsJob(installationId, pr, others, payload.sender.login));
     if (ids.includes('review')) await requestReview(installationId, pr, { requestedBy: payload.sender.login, source: 'checkbox' });

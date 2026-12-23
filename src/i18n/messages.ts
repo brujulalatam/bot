@@ -125,6 +125,7 @@ export interface Messages {
   actionApplyAll: (count: number) => string;
   actionApplyCiFix: string;
   actionWriteCiFix: string;
+  actionRelease: (repo: string, tag: string) => string;
   actionRerun: string;
   actionRunning: string;
   actionDone: (shortSha: string) => string;
@@ -148,6 +149,38 @@ export interface Messages {
   /** The "Review again" button on the check run page (label ≤ 20, description ≤ 40 characters). */
   checkRunAction: { label: string; description: string };
   actionReviewAgain: string;
+  /** Releasing a version another repository has not published yet; `reason` is one of `reasons`. */
+  release: {
+    pullBody: (info: { name: string; from: string; tag: string; origin: string; author: string }) => string;
+    opened: (repo: string, tag: string, pull: number) => string;
+    tagExists: (repo: string, tag: string) => string;
+    alreadyRunning: (repo: string, tag: string) => string;
+    gone: string;
+    handedOff: (repo: string, tag: string, pull: number, reason: string) => string;
+    stopped: (repo: string, tag: string, reason: string) => string;
+    released: (repo: string, tag: string) => string;
+    rerun: (repo: string, tag: string) => string;
+    locked: (repo: string, tag: string, shortSha: string, url: string) => string;
+    lockByHand: string;
+    privateOrigin: string;
+    reasons: {
+      noAccess: string;
+      changed: string;
+      branchExists: (branch: string) => string;
+      refused: string;
+      closed: (pull: number) => string;
+      notAllowed: string;
+      badConfig: string;
+      held: string;
+      moved: string;
+      checksFailed: string;
+      notMergeable: string;
+      noTag: string;
+      timeout: string;
+      wrongTag: string;
+      crashed: string;
+    };
+  };
   replies: {
     paused: string;
     resumed: string;
@@ -342,6 +375,7 @@ const en: Messages = {
   actionApplyAll: (count) => `Apply all ${count} suggested fixes in one commit`,
   actionApplyCiFix: 'Apply this CI fix',
   actionWriteCiFix: 'Write this CI fix',
+  actionRelease: (repo, tag) => `Release \`${tag}\` of ${repo}: open the version pull request there, merge it when its checks pass, and run this CI again`,
   actionRerun: 'Re-run the failed jobs',
   actionRunning: '⏳ Working on it…',
   actionDone: (sha) => `✅ Applied in ${sha}`,
@@ -399,6 +433,7 @@ const en: Messages = {
     `Ask anything or request a change: \`${mention} why is this lock needed?\`, \`${mention} rename this function\`. Requests for changes are pushed as a new commit.`,
     `\`${mention} review\` reviews the latest commit again. From the web: tick "Review this pull request again" above, add the \`lyzard-review\` label, or press "Review again" on the Lyzard check.`,
     `\`${mention} fix ci\` analyzes the failing CI and pushes a fix when the cause is in the code.`,
+    `\`${mention} release dependency\` releases the version of another repository the failing CI needs, when you can write there too: opens the version pull request, merges it once its checks pass and runs the CI again.`,
     `\`${mention} update lockfile\` regenerates package-lock.json after a dependency version change in this pull request, so \`npm ci\` passes again.`,
     `\`${mention} pause\` / \`${mention} resume\` stops or restarts automatic reviews on this pull request.`,
     `\`${mention} apply option 2\` applies one of the ways listed under a finding that needs a person (in its thread, or followed by the finding id here).`,
@@ -417,6 +452,39 @@ const en: Messages = {
   },
   checkRunAction: { label: 'Review again', description: 'Run a new Lyzard review of this commit' },
   actionReviewAgain: '🔁 Review this pull request again',
+  release: {
+    pullBody: ({ name, from, tag, origin, author }) =>
+      `Bumps \`${name}\` from ${from} to ${tag}, which ${origin} needs and is not released yet.\n\n@${author} asked for it there. The version comes from the pending changesets, when the repository uses them. Lyzard merges this once every check passes, unless it carries the hold label or gets another commit; the release workflow of this repository publishes the tag.`,
+    opened: (repo, tag, pull) =>
+      `🏷️ I opened ${repo}#${pull} to release \`${tag}\`. I merge it when its checks pass, wait for the tag and then get this CI going again.`,
+    tagExists: (repo, tag) => `🏷️ \`${tag}\` is already released in ${repo}: getting this CI going again.`,
+    alreadyRunning: (repo, tag) => `The release of \`${tag}\` in ${repo} is already in progress.`,
+    gone: 'There is no release to make for the latest commit. Say `fix ci` to analyze its CI again.',
+    handedOff: (repo, tag, pull, reason) => `🧑 I can't merge ${repo}#${pull} myself: ${reason}. Merge it there; I keep waiting for \`${tag}\` for a day.`,
+    stopped: (repo, tag, reason) => `⚠️ I could not release \`${tag}\` in ${repo}: ${reason}.`,
+    released: (repo, tag) => `🏷️ ${repo} released \`${tag}\`, but GitHub refused to run this CI again: re-run it by hand.`,
+    rerun: (repo, tag) => `🏷️ ${repo} released \`${tag}\`. I ran the failed jobs again.`,
+    locked: (repo, tag, sha, url) => `🏷️ ${repo} released \`${tag}\`. I updated bun.lock to it in [${sha}](${url}), which runs the CI again.`,
+    privateOrigin: 'a private repository',
+    lockByHand: 'I could not update bun.lock safely: run `bun install` and push it, or the install will fail again.',
+    reasons: {
+      noAccess: 'the person who asked has no write access to that repository',
+      changed: 'its default branch is no longer one version bump away from that tag',
+      branchExists: (branch) => `the branch \`${branch}\` already exists there. Merge its pull request or delete it, then try again`,
+      refused: 'GitHub refused the change',
+      closed: (pull) => `pull request #${pull} was closed without merging`,
+      notAllowed: 'that repository turned `merge.releases` off',
+      badConfig: 'the `.lyzard.yml` of that repository is not valid',
+      held: 'it is a draft or carries the hold label',
+      moved: 'it is no longer the change I wrote',
+      checksFailed: 'its checks failed',
+      notMergeable: 'GitHub does not let it merge (a conflict or a required review)',
+      noTag: 'the version is merged, but no tag appeared: check the release workflow there',
+      timeout: 'its pull request was not ready in time',
+      wrongTag: 'the tag exists but holds another version',
+      crashed: 'something failed on my side while I was following it',
+    },
+  },
   replies: {
     paused: '⏸️ Automatic reviews are paused on this pull request. Say `resume` to turn them back on.',
     resumed: '▶️ Automatic reviews are back on for this pull request.',
@@ -616,6 +684,7 @@ const es: Messages = {
   actionApplyAll: (count) => `Aplicar los ${count} arreglos sugeridos en un solo commit`,
   actionApplyCiFix: 'Aplicar este arreglo de CI',
   actionWriteCiFix: 'Escribir este arreglo de CI',
+  actionRelease: (repo, tag) => `Publicar \`${tag}\` de ${repo}: abrir ahí el pull request de versión, mergearlo cuando pasen sus checks y volver a correr este CI`,
   actionRerun: 'Volver a correr los jobs fallidos',
   actionRunning: '⏳ Trabajando en eso…',
   actionDone: (sha) => `✅ Aplicado en ${sha}`,
@@ -673,6 +742,7 @@ const es: Messages = {
     `Preguntá o pedí un cambio: \`${mention} ¿por qué hace falta este lock?\`, \`${mention} renombrá esta función\`. Los cambios se suben como un commit nuevo.`,
     `\`${mention} review\` vuelve a revisar el último commit. Desde la web: marcá "Volver a revisar este pull request" arriba, agregá la etiqueta \`lyzard-review\` o tocá "Revisar de nuevo" en el check de Lyzard.`,
     `\`${mention} fix ci\` analiza el CI que falla y sube un arreglo si la causa está en el código.`,
+    `\`${mention} release dependency\` publica la versión de otro repositorio que necesita el CI que falla, si también podés escribir ahí: abre el pull request de versión, lo mergea cuando pasan sus checks y vuelve a correr el CI.`,
     `\`${mention} update lockfile\` regenera package-lock.json después de un cambio de versión de una dependencia en este pull request, así \`npm ci\` vuelve a pasar.`,
     `\`${mention} pause\` / \`${mention} resume\` pausa o reactiva las revisiones automáticas en este pull request.`,
     `\`${mention} aplicá la opción 2\` aplica una de las formas listadas bajo un hallazgo que necesita una persona (en su hilo, o seguido del id del hallazgo acá).`,
@@ -692,6 +762,39 @@ const es: Messages = {
   },
   checkRunAction: { label: 'Revisar de nuevo', description: 'Hacer una nueva revisión de este commit' },
   actionReviewAgain: '🔁 Volver a revisar este pull request',
+  release: {
+    pullBody: ({ name, from, tag, origin, author }) =>
+      `Sube \`${name}\` de ${from} a ${tag}, que ${origin} necesita y todavía no está publicada.\n\nLo pidió @${author} ahí. La versión sale de los changesets pendientes, si el repositorio los usa. Lyzard mergea esto cuando pasen todos los checks, salvo que tenga la etiqueta de espera o reciba otro commit; el tag lo publica el workflow de release de este repositorio.`,
+    opened: (repo, tag, pull) =>
+      `🏷️ Abrí ${repo}#${pull} para publicar \`${tag}\`. Lo mergeo cuando pasen sus checks, espero el tag y después vuelvo a poner en marcha este CI.`,
+    tagExists: (repo, tag) => `🏷️ \`${tag}\` ya está publicada en ${repo}: vuelvo a poner en marcha este CI.`,
+    alreadyRunning: (repo, tag) => `La publicación de \`${tag}\` en ${repo} ya está en curso.`,
+    gone: 'No hay ninguna versión para publicar en el último commit. Decí `fix ci` para analizar su CI de nuevo.',
+    handedOff: (repo, tag, pull, reason) => `🧑 No puedo mergear ${repo}#${pull}: ${reason}. Mergealo ahí; sigo esperando \`${tag}\` durante un día.`,
+    stopped: (repo, tag, reason) => `⚠️ No pude publicar \`${tag}\` en ${repo}: ${reason}.`,
+    released: (repo, tag) => `🏷️ ${repo} publicó \`${tag}\`, pero GitHub rechazó volver a correr este CI: corrélo a mano.`,
+    rerun: (repo, tag) => `🏷️ ${repo} publicó \`${tag}\`. Volví a correr los jobs fallidos.`,
+    locked: (repo, tag, sha, url) => `🏷️ ${repo} publicó \`${tag}\`. Actualicé bun.lock en [${sha}](${url}), que vuelve a correr el CI.`,
+    privateOrigin: 'un repositorio privado',
+    lockByHand: 'No pude actualizar bun.lock de forma segura: corré `bun install` y subilo, o la instalación va a fallar de nuevo.',
+    reasons: {
+      noAccess: 'quien lo pidió no tiene permiso de escritura en ese repositorio',
+      changed: 'su rama principal ya no está a un cambio de versión de ese tag',
+      branchExists: (branch) => `la rama \`${branch}\` ya existe ahí. Mergeá su pull request o borrala, y probá de nuevo`,
+      refused: 'GitHub rechazó el cambio',
+      closed: (pull) => `el pull request #${pull} se cerró sin mergear`,
+      notAllowed: 'ese repositorio apagó `merge.releases`',
+      badConfig: 'el `.lyzard.yml` de ese repositorio no es válido',
+      held: 'es un borrador o tiene la etiqueta de espera',
+      moved: 'ya no es el cambio que escribí',
+      checksFailed: 'fallaron sus checks',
+      notMergeable: 'GitHub no deja mergearlo (un conflicto o una revisión obligatoria)',
+      noTag: 'la versión está mergeada, pero no apareció ningún tag: revisá el workflow de release de ahí',
+      timeout: 'su pull request no estuvo listo a tiempo',
+      wrongTag: 'el tag existe pero tiene otra versión',
+      crashed: 'algo falló de mi lado mientras la seguía',
+    },
+  },
   replies: {
     paused: '⏸️ Pausé las revisiones automáticas en este pull request. Decí `resume` para reactivarlas.',
     resumed: '▶️ Las revisiones automáticas volvieron a estar activas en este pull request.',
