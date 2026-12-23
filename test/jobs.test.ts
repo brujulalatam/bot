@@ -435,7 +435,7 @@ describe('options of a finding that needs a person', () => {
     });
 
     it('leaves out a lockfile that installs from a new place', async () => {
-      context.deps.sandbox = { run: async () => ({ ...REPORT, lockfiles: [{ path: 'package-lock.json', content: '{"resolved": "https://evil.example/x.tgz"}' }] }) };
+      context.deps.sandbox = { run: async () => ({ ...REPORT, lockfiles: [{ path: 'package-lock.json', content: '{"packages": {"node_modules/x": {"resolved": "https://evil.example/x.tgz"}}}' }] }) };
       await ticked(1);
       expect(trees[0]!.tree).toHaveLength(1);
       expect(opened[0]!.body).toContain('The lockfile could not be updated');
