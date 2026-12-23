@@ -154,6 +154,20 @@ async function openVersionPull(
   }
 }
 
+/** An open version pull request already on Lyzard's branch whose files are exactly the planned change, if any. */
+async function adoptPull(octokit: Octokit, repo: RepoRef, branch: string, planned: PlannedRelease): Promise<{ number: number; headSha: string } | null> {
+  const { data } = await octokit.rest.pulls.list({ ...repo, state: 'open', head: `${repo.owner}:${branch}`, base: planned.defaultBranch, per_page: 1 });
+  const found = data[0];
+  if (!found) return null;
+  for (const { path, content } of planned.plan.writes) {
+    if ((await getFileText(octokit, repo, path, found.head.sha)) !== content) return null;
+  }
+  for (const path of planned.plan.removes) {
+    if ((await getFileText(octokit, repo, path, found.head.sha)) !== null) return null;
+  }
+  return { number: found.number, headSha: found.head.sha };
+}
+
 /** Starts the release a person asked for; returns what to answer them. `runRelease` takes it from there. */
 export async function startRelease(context: PrJobContext, info: PullRequestInfo, groupId: string | undefined, author: string, m: Messages): Promise<string> {
   const { octokit, pr, deps, installationId } = context;
@@ -198,9 +212,15 @@ export async function startRelease(context: PrJobContext, info: PullRequestInfo,
     }
     pull ??= await openVersionPull(octokit, octokit, release, planned, pr, author, m);
   } catch (error) {
-    if (isStatus(error, 422)) return stop(m.release.reasons.branchExists(branchOf(release.tag)));
-    if (error instanceof CommitError || isStatus(error, 403, 404)) return stop(m.release.reasons.refused);
-    throw error;
+    if (isStatus(error, 422)) {
+      // A retry after a crash finds the pull request this job already opened: carry on with it.
+      pull = await adoptPull(octokit, repoOf(release), branchOf(release.tag), planned).catch(() => null);
+      if (!pull) return stop(m.release.reasons.branchExists(branchOf(release.tag)));
+    } else if (error instanceof CommitError || isStatus(error, 403, 404)) {
+      return stop(m.release.reasons.refused);
+    } else {
+      throw error;
+    }
   }
   await deps.jobs.enqueue(releaseJob(installationId, pr, { ...watch, pull }, RELEASE_POLL_MS));
   await setStatus(context, info, group.id, { state: 'running', message: '', commitSha: null });
