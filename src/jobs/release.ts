@@ -298,6 +298,7 @@ async function resumeCi(context: PrJobContext, info: PullRequestInfo, watch: Rel
   }
   const { data } = await octokit.rest.actions.listWorkflowRunsForRepo({ ...repoOf(pr), head_sha: info.headSha, per_page: 50 });
   const failed = data.workflow_runs.filter((run) => run.status === 'completed' && ['failure', 'timed_out', 'startup_failure'].includes(run.conclusion ?? ''));
+  if (failed.length === 0) return { body: [m.release.released(where, release.tag), note].filter(Boolean).join('\n\n'), status: { state: 'done', message: '', commitSha: null } };
   try {
     for (const run of failed) await octokit.rest.actions.reRunWorkflowFailedJobs({ ...repoOf(pr), run_id: run.id });
   } catch (error) {
