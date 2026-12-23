@@ -131,6 +131,15 @@ export class BackendClient {
     return new Set((await this.request<{ enabled: number[] }>('GET', '/v1/bot/installations')).data.enabled);
   }
 
+  // People.
+
+  /** The GitHub token of a person who signed in to the dashboard, or null when there is none to use. */
+  async userToken(userId: number): Promise<string | null> {
+    // Not retried: renewing spends a one-time token. A backend without the route answers 404 too.
+    const answer = await this.request<{ token: string }>('POST', `/v1/bot/users/${userId}/token`, { body: {}, accept: [404], retry: false });
+    return answer.status === 404 ? null : answer.data.token;
+  }
+
   // Project reports.
 
   async getReport(id: string): Promise<ProjectReport | null> {

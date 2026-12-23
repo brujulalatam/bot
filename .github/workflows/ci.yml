@@ -43,6 +43,8 @@ jobs:
           persist-credentials: false
       - name: Build the image
         run: docker build -t lyzard-bot .
+      - name: Build the sandbox image and run a change in it
+        run: scripts/sandbox-smoke.sh
       - name: Check that every security tool starts as the worker user
         run: >-
           docker run --rm --entrypoint sh lyzard-bot -c 'set -e; gitleaks version; trufflehog --version;

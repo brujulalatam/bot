@@ -10,8 +10,10 @@ import type { FixStore } from '@/fix/store';
 import type { ThrottleStore } from '@/jobs/branches';
 import type { StateLedger } from '@/ledger/types';
 import type { LlmClient } from '@/llm/client';
+import type { PeopleAccess } from '@/jobs/change-pull';
 import type { ProjectReportStore } from '@/project/store';
 import type { ModelRouter } from '@/routing/model-router';
+import type { ChangeSandbox } from '@/sandbox/client';
 import type { ScanSettings } from '@/security/scan';
 
 export interface AppDeps {
@@ -46,6 +48,12 @@ export interface AppDeps {
   symbols: SymbolCache;
   /** How security scanners run; absent or null skips them (LYZARD_SECURITY_SCAN=off, tests). */
   security?: ScanSettings | null;
+  /** Where changes that go to their own pull request run first; absent or null opens it without running them. */
+  sandbox?: ChangeSandbox | null;
+  /** Access to open pull requests as the person who asked; absent or null opens them as Lyzard. */
+  people?: PeopleAccess | null;
+  /** GitHub with a person's token; tests pass a fake. */
+  octokitWith?: (token: string) => Octokit;
 }
 
 export interface PrJobContext {

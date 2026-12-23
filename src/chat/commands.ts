@@ -10,6 +10,8 @@ export type Command =
   | { kind: 'lockfile' }
   /** Apply option `option` (from 1) of a finding that needs a person; `ref` is the finding id, or a prefix of it. */
   | { kind: 'option'; option: number; ref?: string }
+  /** Open the pull request of the change prepared for a picked option (its checkbox runs this); `digest` names its exact diff. */
+  | { kind: 'apply-change'; findingId: string; digest: string }
   | { kind: 'ask'; text: string };
 
 const escapeRegExp = (text: string): string => text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
@@ -56,6 +58,8 @@ export function parseCommand(request: string): Command {
   if (['fix ci', 'fix the ci', 'arreglá el ci', 'arregla el ci', 'arreglar ci'].includes(normalized)) return { kind: 'fix-ci' };
   const ciWrite = /^write ci fix ([0-9a-f]{8})$/.exec(normalized);
   if (ciWrite) return { kind: 'ci-write', groupId: ciWrite[1]! };
+  const applyChange = /^apply change ([0-9a-f]{6,40}) ([0-9a-f]{12})$/.exec(normalized);
+  if (applyChange) return { kind: 'apply-change', findingId: applyChange[1]!, digest: applyChange[2]! };
   if (/^(?:update|regenerate|sync|fix|actualiz[aá]r?|regener[aá]r?|arregl[aá]r?)\s+(?:the\s+|el\s+)?(?:lockfile|lock file|package-lock(?:\.json)?)$/.test(normalized)) return { kind: 'lockfile' };
   const option = OPTION_COMMAND.exec(normalized);
   if (option) return { kind: 'option', option: Number(option[1]), ...(option[2] ? { ref: option[2] } : {}) };

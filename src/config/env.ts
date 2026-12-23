@@ -42,6 +42,8 @@ const ServerEnvSchema = LlmEnvSchema.extend({
   LYZARD_SECURITY_RULES_DIR: optionalString,
   /** Time limit of each security tool run. */
   LYZARD_SECURITY_TIMEOUT_SECONDS: z.coerce.number().int().min(10).max(1800).default(240),
+  /** The sandbox changes run in before their pull request opens (src/sandbox); unset, they are not run. */
+  SANDBOX_URL: optionalString,
   /** Touched while the worker is healthy; `npm run healthcheck` reads it. */
   HEARTBEAT_FILE: optionalString,
   GITHUB_APP_ID: requiredString('missing, run `npm run setup`'),

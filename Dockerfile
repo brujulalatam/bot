@@ -47,7 +47,21 @@ RUN set -eu; \
     rm -f ./*.tgz ./*.txz; \
     chmod 0755 ./*
 
-FROM node:22-bookworm-slim
+# The sandbox: applies a change to a copy of a repository, regenerates its lockfiles and runs its checks
+# (src/sandbox). It runs untrusted code, so it holds nothing of the worker but these few files; compose.yaml
+# takes away its writable image, its network and almost every capability.
+FROM node:24-bookworm-slim AS sandbox
+ARG BUN=1.5.0 PNPM=10.34.10
+RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates git python3 \
+    && rm -rf /var/lib/apt/lists/* \
+    && npm install -g "bun@$BUN" "pnpm@$PNPM" && npm cache clean --force
+WORKDIR /app
+COPY package.json ./
+COPY --from=build /app/dist/sandbox ./dist/sandbox
+# Root only to start everything else as `node` (src/sandbox/server.ts); compose.yaml leaves it no other power.
+CMD ["node", "--disable-sigusr1", "dist/sandbox/server.js"]
+
+FROM node:22-bookworm-slim AS bot
 WORKDIR /app
 ENV NODE_ENV=production \
     LYZARD_DATA_DIR=/app/data \

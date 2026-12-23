@@ -4,17 +4,67 @@ name: brujula-bot
 
 services:
   bot:
-    build: .
+    build:
+      context: .
+      target: bot
     restart: unless-stopped
     env_file: .env
     environment:
       BACKEND_URL: http://brujula-api:5050
+      SANDBOX_URL: http://sandbox:8080
     volumes:
       # Pure cache (code graph symbols by blob SHA); safe to wipe.
       - cache:/app/data
     stop_grace_period: 2m
     networks:
       - brujula
+      - sandbox
+
+  # Runs the changes that go to their own pull request (src/sandbox): untrusted code, so it gets no secrets,
+  # no writable image, and no network but the proxy. It exits after each job and starts
+  # again with empty tmpfs folders.
+  sandbox:
+    build:
+      context: .
+      target: sandbox
+    restart: always
+    # gVisor when the server has it: SANDBOX_RUNTIME=runsc in .env.
+    runtime: ${SANDBOX_RUNTIME:-runc}
+    environment:
+      HTTPS_PROXY: http://sandbox-proxy:3128
+    read_only: true
+    tmpfs:
+      - /work:rw,exec,nosuid,nodev,size=3g,mode=1777
+      - /tmp:rw,exec,nosuid,nodev,size=512m,mode=1777
+    cap_drop: [ALL]
+    # The server is root to start the repository's code as another user, and to stop it.
+    cap_add: [SETUID, SETGID, KILL]
+    security_opt: ["no-new-privileges:true"]
+    mem_limit: 5g
+    memswap_limit: 5g
+    pids_limit: 1024
+    cpus: 3
+    networks:
+      - sandbox
+
+  # The sandbox's way to the package registries, and to nothing else.
+  sandbox-proxy:
+    build:
+      context: .
+      target: sandbox
+    command: ["node", "--disable-sigusr1", "dist/sandbox/proxy.js"]
+    user: node
+    restart: unless-stopped
+    environment:
+      SANDBOX_ALLOWED_HOSTS: ${SANDBOX_ALLOWED_HOSTS:-registry.npmjs.org,binaries.prisma.sh}
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    mem_limit: 256m
+    pids_limit: 64
+    networks:
+      - sandbox
+      - egress
 
 volumes:
   cache:
@@ -23,3 +73,9 @@ volumes:
 networks:
   brujula:
     external: true
+  # No route out, and (`isolated`) no address of the host on it either.
+  sandbox:
+    internal: true
+    driver_opts:
+      com.docker.network.bridge.gateway_mode_ipv4: isolated
+  egress: {}

@@ -9,6 +9,7 @@ import { actionId } from '@/dashboard/actions';
 import type { CiGroupState, HumanOption, StoredFinding } from '@/dashboard/state';
 import { pathsInLog } from '@/ci/collect';
 import { loadDashboard, saveDashboard } from '@/dashboard/store';
+import type { PreparedChange } from '@/fix/store';
 import { editsToChanges } from '@/fixes/changes';
 import { isManifest, syncLockfiles } from '@/fixes/npm-lock';
 import { loadCodeGraph } from '@/github/code-graph';
@@ -20,8 +21,9 @@ import { type PullRequestInfo, fetchPullRequest } from '@/github/types';
 import { type Messages, messagesFor } from '@/i18n/messages';
 import { describeLlmError } from '@/llm/client';
 import { prepareDiffContext } from '@/review/context';
-import { blockingChoice } from '@/review/human-note';
+import { blockingChoice, canAwaitApproval, changeDigest } from '@/review/human-note';
 import { FINDING_MARKER, renderInlineComment } from '@/review/inline';
+import { type ChangePull, StaleChangeError, openChangePull } from '@/jobs/change-pull';
 import { analyzeCiFailures } from '@/jobs/ci';
 import { collectSourceFiles, reviewPullRequest } from '@/jobs/review';
 import { createSensitivityCheck, diffStats, looksLikeChangeRequest } from '@/routing/signals';
@@ -122,6 +124,12 @@ interface BuiltRequest {
   preface?: string[];
   /** Called as soon as the commit exists, before the reply is posted. */
   onPushed?: (sha: string) => void;
+  /** Title of the pull request a change to protected files goes to; the request's first line by default. */
+  title?: string;
+  /** Called when that pull request is open. */
+  onProposed?: (pull: ChangePull) => void;
+  /** Keeps a change to protected files a person must read first. Without it, the reply only shows the change. */
+  onPrepared?: (change: PreparedChange) => void;
 }
 
 /**
@@ -210,13 +218,33 @@ async function answer(
     {
       attempt: (choice) => runChat(deps.llm, input, choice),
       usageOf: (chat) => chat.usage,
-      check: (chat) => (chat.editsValid ? null : 'the proposed edits do not match the current code'),
+      // A stronger model cannot make a protected file pushable: only the other problems are worth a retry.
+      check: (chat) => (chat.problem === null || chat.problem === 'protected' ? null : `the proposed edits cannot be used: ${chat.problem}`),
     },
   );
 
   const parts = [...(built?.preface ?? []), sanitizeModelText(result.reply)];
   let pushed: string | null = null;
-  if (!result.editsValid) parts.push(m.replies.commitFailed('the proposed change does not match the current code'));
+  const { prepared } = result;
+  if (prepared && canCommit && !result.readFirst) {
+    try {
+      const pull = await openChangePull(context, info, config, m, {
+        change: prepared,
+        author: mention.author,
+        title: built?.title ?? result.commitMessage ?? mention.request,
+        summary: sanitizeModelText(result.reply),
+      });
+      built?.onProposed?.(pull);
+      parts.push(m.replies.changeProposed(pull.number, pull.asAuthor));
+    } catch (error) {
+      if (!(error instanceof CommitError) && !(error instanceof StaleChangeError)) deps.logger.error({ err: error }, 'could not open the pull request of a change');
+      parts.push(error instanceof StaleChangeError ? m.replies.changeStale : m.replies.pullFailed(error instanceof CommitError ? error.message : 'unexpected error'), fence(prepared.diff, 'diff'));
+    }
+  } else if (prepared && canCommit && built?.onPrepared && canAwaitApproval(prepared)) {
+    built.onPrepared(prepared);
+    parts.push(m.replies.changePrepared);
+  } else if (prepared) parts.push(m.replies.changeByHand, fence(prepared.diff, 'diff'));
+  else if (result.problem) parts.push(m.replies.commitFailed(m.replies.editProblem[result.problem]));
   if (result.edits.length > 0 && canCommit) {
     try {
       const commit = await commitChanges(
@@ -367,20 +395,29 @@ async function applyOption(
     preface.push(m.replies.optionPicked(mention.author, command.option, sanitizeModelText(option.title).replace(/\s+/g, ' ').trim()));
   }
   if (mention.ignoredOptions && mention.ignoredOptions.length > 0) preface.push(m.replies.optionIgnored(command.option, mention.ignoredOptions));
-  const outcome: { sha: string | null } = { sha: null };
+  const outcome: { sha: string | null; change: PreparedChange | null; pull: ChangePull | null } = { sha: null, change: null, pull: null };
   try {
     await answer(context, mention, info, writer, m, {
       text: optionRequest(finding, command.option, option),
       path: finding.path,
+      title: option.title,
       preface,
+      onProposed: (pull) => {
+        outcome.pull = pull;
+      },
       onPushed: (sha) => {
         outcome.sha = sha;
       },
+      onPrepared: (change) => {
+        outcome.change = change;
+      },
     });
   } finally {
-    // A pick that pushed nothing (no change, an error) lets them pick again.
+    // A pick that pushed nothing here (no change, an error, a change in another pull request or left to read) lets them pick again.
     const pushed = outcome.sha;
-    finding.chosenOption = { ...chosen, state: pushed ? 'applied' : 'failed', sha: pushed };
+    if (outcome.pull) finding.chosenOption = { ...chosen, state: 'proposed', pull: { number: outcome.pull.number, url: outcome.pull.url } };
+    else if (outcome.change) finding.chosenOption = { ...chosen, state: 'prepared', change: outcome.change };
+    else finding.chosenOption = { ...chosen, state: pushed ? 'applied' : 'failed', sha: pushed };
     if (pushed) {
       finding.status = 'applied';
       finding.appliedSha = pushed;
@@ -389,6 +426,69 @@ async function applyOption(
       await show();
     } catch (error) {
       context.deps.logger.error({ err: error, finding: finding.id }, 'could not record the outcome of the picked option');
+    }
+  }
+}
+
+/**
+ * Opens the pull request of the change prepared for a picked option, after a person read its diff: no model
+ * runs, and the edits must still give that exact diff on the branch head.
+ */
+async function applyPreparedChange(
+  context: PrJobContext,
+  mention: Mention,
+  info: PullRequestInfo,
+  m: Messages,
+  command: { findingId: string; digest: string },
+): Promise<void> {
+  const { octokit, pr } = context;
+  const dashboard = dashboardContext(context);
+  const handle = await loadDashboard(dashboard);
+  const { config } = await loadRepoContext(octokit, pr, info.defaultBranch);
+  const render = renderOptions(context, config, info.headSha);
+  const finding = handle.state.review?.findings.find((candidate) => candidate.id === command.findingId);
+  const inlineId = finding?.inlineCommentId ?? (mention.source === 'checkbox' && mention.kind === 'review' ? mention.commentId : null);
+  const show = async (): Promise<void> => {
+    await saveDashboard(dashboard, handle, render);
+    if (finding) await refreshInlineComment(context, inlineId, finding, m);
+  };
+
+  const chosen = finding?.chosenOption;
+  const change = chosen?.state === 'prepared' ? chosen.change : undefined;
+  if (!finding || !chosen || !change || changeDigest(change) !== command.digest) {
+    await reply(context, mention, m.replies.changeStale);
+    // GitHub already shows the box ticked: put the comments back as the state has them.
+    if (mention.source === 'checkbox') await show();
+    return;
+  }
+  if (!info.sameRepo) {
+    await reply(context, mention, m.replies.cannotCommitFork);
+    return;
+  }
+
+  const base = { option: chosen.option, by: mention.author, sha: null, at: new Date().toISOString() };
+  finding.chosenOption = { ...base, state: 'running' };
+  try {
+    await show();
+    const option = finding.humanOptions?.[chosen.option - 1];
+    const pull = await openChangePull(context, info, config, m, {
+      change,
+      author: mention.author,
+      title: option?.title ?? finding.title,
+      summary: sanitizeModelText([finding.title, option?.detail ?? ''].filter(Boolean).join('\n\n')),
+    });
+    finding.chosenOption = { ...base, state: 'proposed', pull: { number: pull.number, url: pull.url } };
+    await reply(context, mention, `${m.replies.changePicked(mention.author, chosen.option)}\n\n${m.replies.changeProposed(pull.number, pull.asAuthor)}`);
+  } catch (error) {
+    if (error instanceof StaleChangeError) await reply(context, mention, m.replies.changeStale);
+    else if (error instanceof CommitError) await reply(context, mention, m.replies.pullFailed(error.message));
+    else throw error;
+  } finally {
+    if (finding.chosenOption.state === 'running') finding.chosenOption = { ...base, state: 'failed' };
+    try {
+      await show();
+    } catch (error) {
+      context.deps.logger.error({ err: error, finding: finding.id }, 'could not record the outcome of an applied change');
     }
   }
 }
@@ -427,11 +527,15 @@ async function writeCiFix(context: PrJobContext, mention: Mention, info: PullReq
   handle.state.actions[id] = { state: 'running', message: '', commitSha: null };
   await saveDashboard(dashboard, handle, render);
   const named = pathsInLog([group.evidence, group.rootCause, group.suggestedFix].join('\n'), context.pr.repo);
-  const outcome: { sha: string | null } = { sha: null };
+  const outcome: { sha: string | null; pull: number | null } = { sha: null, pull: null };
   try {
     await answer(context, mention, info, writer, m, {
       text: ciWriteRequest(group),
       path: named[0] ?? '',
+      title: group.title,
+      onProposed: (pull) => {
+        outcome.pull = pull.number;
+      },
       preface: mention.source === 'checkbox' ? [m.replies.ciWritePicked(mention.author, sanitizeModelText(group.title).replace(/\s+/g, ' ').trim())] : [],
       onPushed: (sha) => {
         outcome.sha = sha;
@@ -442,7 +546,7 @@ async function writeCiFix(context: PrJobContext, mention: Mention, info: PullReq
       const latest = await loadDashboard(dashboard);
       latest.state.actions[id] = outcome.sha
         ? { state: 'done', message: '', commitSha: outcome.sha }
-        : { state: 'failed', message: m.actionReasons.ciWriteNothing, commitSha: null };
+        : { state: 'failed', message: outcome.pull ? m.actionReasons.ciWriteProposed(outcome.pull) : m.actionReasons.ciWriteNothing, commitSha: null };
       await saveDashboard(dashboard, latest, render);
     } catch (error) {
       context.deps.logger.error({ err: error, group: groupId }, 'could not record the outcome of a CI fix');
@@ -535,6 +639,9 @@ export async function handleMention(context: PrJobContext, mention: Mention): Pr
       }
       case 'option':
         await applyOption(context, mention, info, writer, m, command);
+        return;
+      case 'apply-change':
+        await applyPreparedChange(context, mention, info, m, command);
         return;
       case 'ci-write':
         await writeCiFix(context, mention, info, writer, m, command.groupId);

@@ -1,0 +1,11 @@
+{
+  "name": "sandbox-smoke",
+  "version": "1.0.0",
+  "scripts": {
+    "typecheck": "node probe.cjs",
+    "test": "exit 3"
+  },
+  "dependencies": {
+    "is-odd": "3.0.0"
+  }
+}

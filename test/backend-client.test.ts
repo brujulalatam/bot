@@ -43,6 +43,16 @@ describe('BackendClient', () => {
     expect(backend.lastContactAt).toBeGreaterThan(0);
   });
 
+  it('asks once for a person\'s token, and takes 404 as none', async () => {
+    const { sent, fetchImpl } = fakeFetch([{ status: 200, body: { token: 'ghu_x', login: 'ana' } }, { status: 404, body: { error: 'not-authorized' } }, { status: 503 }]);
+    const backend = client(fetchImpl);
+    expect(await backend.userToken(7)).toBe('ghu_x');
+    expect(sent[0]).toMatchObject({ method: 'POST', url: 'http://backend.test/v1/bot/users/7/token' });
+    expect(await backend.userToken(7)).toBeNull();
+    await expect(backend.userToken(7)).rejects.toThrow('503');
+    expect(sent).toHaveLength(3);
+  });
+
   it('reports a lost lease as false instead of throwing', async () => {
     const { fetchImpl } = fakeFetch([{ status: 409, body: { error: 'lease-lost' } }, { status: 200, body: { status: 'done' } }]);
     const backend = client(fetchImpl);

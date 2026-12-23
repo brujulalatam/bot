@@ -1,8 +1,10 @@
 import { z } from 'zod';
-import { EditSchema, restoreEdit, validateEdits } from '@/ci/engine';
-import { defuseTags, numberLines, promptAttribute, truncate } from '@/core/text';
+import { EditSchema, editablePath, restoreEdit, validateEdits } from '@/ci/engine';
+import { containsSecret, defuseTags, numberLines, promptAttribute, truncate } from '@/core/text';
 import type { StoredFinding } from '@/dashboard/state';
 import type { SearchReplaceEdit } from '@/diff/edits';
+import { needsReading, prepareChange, safeRepoPath } from '@/fix/engine';
+import type { PreparedChange } from '@/fix/store';
 import { LANGUAGE_NAMES, type Language } from '@/i18n/messages';
 import type { LlmClient, ModelChoice, Usage } from '@/llm/client';
 import { CHAT_SYSTEM_PROMPT } from '@/llm/prompts';
@@ -33,12 +35,22 @@ export interface ChatInput {
   language: Language;
 }
 
+/**
+ * Why proposed edits cannot be pushed: they do not match the files, they add something shaped like a
+ * credential, or they change files CI or the build run on their own (see `editablePath`).
+ */
+export type EditProblem = 'mismatch' | 'secret' | 'protected';
+
 export interface ChatResult {
   reply: string;
   edits: SearchReplaceEdit[];
   commitMessage: string | null;
-  /** False when Claude proposed edits that do not match the files. */
-  editsValid: boolean;
+  /** Why the proposed edits were left out of `edits`; null when they were not. */
+  problem: EditProblem | null;
+  /** With `protected`: the change, for a pull request of its own. Null when it cannot be shown whole. */
+  prepared: PreparedChange | null;
+  /** Whether a person must read `prepared` before it is pushed anywhere (see `needsReading`). */
+  readFirst: boolean;
   usage: Usage;
 }
 
@@ -79,6 +91,16 @@ ${input.canCommit ? 'You may return edits; they will be pushed as a commit to th
   return { context, prompt };
 }
 
+/** Sorts out the edits of a reply: pushable as they are, a change for a person to apply, or neither. */
+export function checkChatEdits(proposed: SearchReplaceEdit[], files: Map<string, string>): Pick<ChatResult, 'edits' | 'problem' | 'prepared' | 'readFirst'> {
+  if (proposed.length === 0 || validateEdits(proposed, files)) return { edits: proposed, problem: null, prepared: null, readFirst: false };
+  if (proposed.some((edit) => containsSecret(edit.replace))) return { edits: [], problem: 'secret', prepared: null, readFirst: false };
+  const isProtected = proposed.some((edit) => !editablePath(edit.path));
+  if (!isProtected || !validateEdits(proposed, files, safeRepoPath)) return { edits: [], problem: 'mismatch', prepared: null, readFirst: false };
+  const known = new Set(files.keys());
+  return { edits: [], problem: 'protected', prepared: prepareChange(proposed, files, known, known), readFirst: needsReading(proposed, files) };
+}
+
 export async function runChat(llm: LlmClient, input: ChatInput, choice: ModelChoice): Promise<ChatResult> {
   const { data, usage } = await llm.structured({
     label: 'chat',
@@ -89,13 +111,10 @@ export async function runChat(llm: LlmClient, input: ChatInput, choice: ModelCho
     effort: choice.effort,
   });
   const files = new Map([...input.diff.contents, ...input.extraFiles]);
-  const proposed = data.edits.map(restoreEdit);
-  const editsValid = proposed.length === 0 || validateEdits(proposed, files);
   return {
     reply: data.reply,
-    edits: editsValid ? proposed : [],
+    ...checkChatEdits(data.edits.map(restoreEdit), files),
     commitMessage: data.commit_message,
-    editsValid,
     usage,
   };
 }
