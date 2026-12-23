@@ -38,7 +38,7 @@ function parseEvent(line: string): SandboxEvent | null {
 
 /**
  * Sends one change to the sandbox and reads its answer. The answer is untrusted, as the code that ran
- * there is: only the first `lockfiles` event counts (it comes before that code runs), and only for the
+ * there is: only the first `lockfiles` event counts (it comes before the repository's scripts run), and only for the
  * lockfiles that belong to the change.
  */
 export class HttpSandbox implements ChangeSandbox {

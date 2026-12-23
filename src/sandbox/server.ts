@@ -1,8 +1,8 @@
 import { spawn } from 'node:child_process';
 import { existsSync } from 'node:fs';
-import { mkdir, readFile, readdir, writeFile } from 'node:fs/promises';
+import { readFile, readdir } from 'node:fs/promises';
 import { type IncomingMessage, type ServerResponse, createServer } from 'node:http';
-import { dirname, join } from 'node:path';
+import { join } from 'node:path';
 import { INSTALL_COMMAND, LOCK_COMMAND, type Lockfile, type Step, checkScripts, lockfileFor, pinnedBun } from '@/sandbox/plan';
 import { INSTALL_CHECK, type LockProblem, type SandboxEvent, type SandboxRequest } from '@/sandbox/protocol';
 
@@ -10,7 +10,11 @@ import { INSTALL_CHECK, type LockProblem, type SandboxEvent, type SandboxRequest
  * The sandbox: a container of its own that applies one change to a copy of a repository, regenerates its
  * lockfiles and runs its checks, then exits. Compose starts it again with empty folders, so nothing one
  * job leaves behind (files, processes) reaches the next. The code it runs is untrusted: the container has
- * no secrets, no capabilities, a read-only image, and no network but the proxy (src/sandbox/proxy.ts).
+ * no secrets, a read-only image, and no network but the proxy (src/sandbox/proxy.ts).
+ *
+ * This server is root, with the capabilities to change user and to kill and no others; everything it starts
+ * runs as `RUN_AS`. So the repository's code cannot signal, debug or replace the process that ends the job
+ * and answers the bot. The server itself writes no file: it would follow links the repository holds.
  */
 const WORK = process.env.SANDBOX_WORK_DIR ?? '/work';
 const PORT = Number(process.env.SANDBOX_PORT ?? 8080);
@@ -19,6 +23,9 @@ const STEP_MS = 5 * 60_000;
 /** The container never outlives this, whatever the repository's code does. */
 const JOB_MS = 15 * 60_000;
 const OUTPUT_CHARS = 3_000;
+
+/** The `node` user of the image. */
+const RUN_AS = { uid: 1000, gid: 1000 };
 
 const repo = join(WORK, 'repo');
 const home = join(WORK, 'home');
@@ -44,7 +51,7 @@ const CONTROL = /\u001b\[[0-9;?]*[ -/]*[@-~]|[\u0000-\u0008\u000b-\u001f\u007f]/
 
 function run({ binary, args }: Step, cwd: string, stdin?: Buffer): Promise<{ ok: boolean; output: string }> {
   return new Promise((resolve) => {
-    const child = spawn(binary, args, { cwd, env: environment(), stdio: [stdin ? 'pipe' : 'ignore', 'pipe', 'pipe'], detached: true });
+    const child = spawn(binary, args, { ...RUN_AS, cwd, env: environment(), stdio: [stdin ? 'pipe' : 'ignore', 'pipe', 'pipe'], detached: true });
     let output = '';
     const keep = (chunk: Buffer): void => {
       output = (output + chunk.toString('utf8')).slice(-4 * OUTPUT_CHARS);
@@ -74,6 +81,22 @@ function run({ binary, args }: Step, cwd: string, stdin?: Buffer): Promise<{ ok:
 
 const text = (path: string): Promise<string | null> => readFile(join(repo, path), 'utf8').catch(() => null);
 
+/** Run as `RUN_AS`: makes the folders and writes the files it reads from its input. */
+const WRITE_FILES = `
+const { mkdirSync, readFileSync, writeFileSync } = require('node:fs');
+const { dirname } = require('node:path');
+const { folders, files } = JSON.parse(readFileSync(0, 'utf8'));
+for (const folder of folders) mkdirSync(folder, { recursive: true });
+for (const { path, content } of files) {
+  mkdirSync(dirname(path), { recursive: true });
+  writeFileSync(path, content);
+}`;
+
+async function write(folders: string[], files: SandboxRequest['files']): Promise<void> {
+  const result = await run({ binary: 'node', args: ['-e', WRITE_FILES] }, WORK, Buffer.from(JSON.stringify({ folders, files })));
+  if (!result.ok) throw new Error(`could not write the files: ${result.output}`);
+}
+
 async function pinBun(): Promise<string> {
   const folder = '.github/workflows';
   const names = await readdir(join(repo, folder)).catch((): string[] => []);
@@ -84,7 +107,7 @@ async function pinBun(): Promise<string> {
     workflows: workflows.filter((workflow) => workflow !== null),
   });
   if (!version) return '';
-  await mkdir(tools, { recursive: true });
+  await write([tools], []);
   const installed = await run({ binary: 'npm', args: ['install', '--prefix', tools, '--no-audit', '--no-fund', `bun@${version}`] }, WORK);
   return installed.ok ? '' : installed.output;
 }
@@ -103,13 +126,10 @@ async function regenerate(locks: Lockfile[]): Promise<{ files: SandboxRequest['f
 }
 
 async function work(request: SandboxRequest, send: (event: SandboxEvent) => void): Promise<void> {
-  for (const folder of [repo, home, join(WORK, 'tmp')]) await mkdir(folder, { recursive: true });
+  await write([repo, home, join(WORK, 'tmp')], []);
   const unpacked = await run({ binary: 'tar', args: ['-xzf', '-', '--strip-components=1', '--no-same-owner', '-C', repo] }, WORK, Buffer.from(request.archive, 'base64'));
   if (!unpacked.ok) throw new Error(`could not unpack the repository: ${unpacked.output}`);
-  for (const file of request.files) {
-    await mkdir(dirname(join(repo, file.path)), { recursive: true });
-    await writeFile(join(repo, file.path), file.content);
-  }
+  await write([], request.files.map((file) => ({ path: join(repo, file.path), content: file.content })));
 
   const exists = (path: string): boolean => existsSync(join(repo, path));
   const manifests = request.files.map((file) => file.path).filter((path) => /(^|\/)package\.json$/.test(path));
@@ -124,8 +144,9 @@ async function work(request: SandboxRequest, send: (event: SandboxEvent) => void
   const regenerated = pinProblem ? { files: [], problem: 'failed' as const, detail: pinProblem } : await regenerate([...locks.values()]);
   send({ event: 'lockfiles', ...regenerated });
 
-  // From here on the repository's own code runs.
   if (!root?.manager) return;
+  const scripts = checkScripts((await text('package.json')) ?? '');
+  // From here on the repository's own code runs: nothing it can change is read any more.
   const check = async (name: string, step: Step): Promise<boolean> => {
     const started = Date.now();
     const result = await run(step, repo);
@@ -133,7 +154,7 @@ async function work(request: SandboxRequest, send: (event: SandboxEvent) => void
     return result.ok;
   };
   if (!(await check(INSTALL_CHECK, INSTALL_COMMAND[root.manager]))) return;
-  for (const name of checkScripts((await text('package.json')) ?? '')) await check(name, { binary: root.manager, args: ['run', name] });
+  for (const name of scripts) await check(name, { binary: root.manager, args: ['run', name] });
 }
 
 async function readRequest(request: IncomingMessage): Promise<SandboxRequest> {

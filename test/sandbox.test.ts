@@ -1,10 +1,12 @@
 import { type RequestListener, type Server, createServer } from 'node:http';
-import type { AddressInfo } from 'node:net';
+import { type AddressInfo, createServer as createTcpServer } from 'node:net';
+import { connect as connectTls } from 'node:tls';
 import { afterEach, describe, expect, it } from 'vitest';
 import { createLogger } from '@/core/logger';
 import { needsReading } from '@/fix/engine';
 import { HttpSandbox } from '@/sandbox/client';
-import { checkScripts, foldersAbove, isLockfileOf, lockfileFor, pinnedBun } from '@/sandbox/plan';
+import { checkScripts, foldersAbove, hasNewSources, isLockfileOf, lockfileFor, pinnedBun } from '@/sandbox/plan';
+import { requestedHost } from '@/sandbox/tls';
 
 describe('needsReading', () => {
   const manifest = JSON.stringify({ scripts: { test: 'vitest' }, dependencies: { a: '^1.0.0' }, overrides: { b: '2.0.0' } }, null, 2);
@@ -63,6 +65,52 @@ describe('sandbox plan', () => {
   it('runs only the known scripts', () => {
     expect(checkScripts('{"scripts":{"build":"tsc","postinstall":"x","typecheck":"tsc","test":"echo \\"Error: no test specified\\" && exit 1"}}')).toEqual(['typecheck', 'build']);
     expect(checkScripts('nope')).toEqual([]);
+  });
+});
+
+describe('hasNewSources', () => {
+  const before = '"a": ["a@git+ssh://git@github.com/acme/a.git#abc", {}, "abc"],\n';
+  it('accepts the registry, known sources and links that install nothing', () => {
+    expect(hasNewSources(before, `${before}"resolved": "https://registry.npmjs.org/b/-/b-1.0.0.tgz",\n  "url": "https://opencollective.com/b"\n  "deprecated": "see https://b.example"\n"b": ["b@1.0.0", ""]`)).toBe(false);
+  });
+  it('refuses any other', () => {
+    for (const source of ['https://evil.example/b.tgz', 'https://registry.npmjs.org.evil.example/b.tgz', 'git+ssh://git@github.com/acme/a.git#def', 'github:evil/b#1', 'file:///etc']) {
+      expect(hasNewSources(before, `${before}"resolved": "${source}"`), source).toBe(true);
+    }
+  });
+});
+
+describe('requestedHost', () => {
+  /** What Node really sends first when it connects over TLS. */
+  const greeting = (servername?: string) =>
+    new Promise<Buffer>((resolve) => {
+      const listener = createTcpServer((socket) => {
+        socket.on('error', () => undefined);
+        socket.once('data', (data: Buffer) => {
+          socket.destroy();
+          listener.close();
+          resolve(data);
+        });
+      });
+      listener.listen(0, '127.0.0.1', () => {
+        const client = connectTls({ host: '127.0.0.1', port: (listener.address() as AddressInfo).port, ...(servername ? { servername } : {}) });
+        client.on('error', () => undefined);
+      });
+    });
+
+  it('reads the name once the greeting is whole', async () => {
+    const hello = await greeting('Registry.npmjs.org');
+    expect(requestedHost(hello)).toBe('registry.npmjs.org');
+    expect(requestedHost(hello.subarray(0, 3))).toBe('incomplete');
+    expect(requestedHost(hello.subarray(0, hello.length - 1))).toBe('incomplete');
+  });
+
+  it('refuses what is not a greeting, names nobody or is cut inside', async () => {
+    expect(requestedHost(Buffer.from('GET / HTTP/1.1\r\n'))).toBeNull();
+    expect(requestedHost(await greeting())).toBeNull();
+    const split = Buffer.from((await greeting('registry.npmjs.org')).subarray(0, 60));
+    split.writeUInt16BE(55, 3);
+    expect(requestedHost(split)).toBeNull();
   });
 });
 

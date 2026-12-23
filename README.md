@@ -137,11 +137,13 @@ branch, labeled `lyzard-hold`: a person merges it.
   `typecheck`, `lint`, `test` and `build` scripts. The pull request shows the results; a failure does not stop it,
   because the sandbox has no secrets, no database and no private packages. The bot finds it at `SANDBOX_URL`;
   without one, the pull request says the change was not run.
-- **It is isolated from the server.** The container has no secrets, no capabilities, a read-only image, and limits
-  on memory, CPU, processes and time. Its network has no route out and no address of the host: only a proxy that
+- **It is isolated from the server.** The container has no secrets, a read-only image, and limits on memory, CPU,
+  processes and time. The repository's code runs without capabilities, as another user than the process that starts it. Its network has no route out and no address of the host: only a proxy that
   opens HTTPS tunnels to `SANDBOX_ALLOWED_HOSTS` (default `registry.npmjs.org,binaries.prisma.sh`). It exits after
   each job and starts again empty. It shares the host's kernel; for a stronger wall, install
-  [gVisor](https://gvisor.dev) and set `SANDBOX_RUNTIME=runsc` in `.env`.
+  [gVisor](https://gvisor.dev) and set `SANDBOX_RUNTIME=runsc` in `.env`. One thing it does not stop: code in the
+  repository, or in a package it installs, can send what it reads to the registry itself, for example by
+  publishing a package with a token it brings.
 - **The author is the person who asked**, through the access they gave the GitHub App when they signed in to the
   dashboard (the backend keeps and renews it). Without it, Lyzard opens the pull request and assigns it to them.
 - **Some changes are read first.** Opening a pull request already runs the repository's CI, with its secrets. So

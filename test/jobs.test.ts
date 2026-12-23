@@ -434,6 +434,13 @@ describe('options of a finding that needs a person', () => {
       expect(opened[0]!.body).toContain('was not run before opening');
     });
 
+    it('leaves out a lockfile that installs from a new place', async () => {
+      context.deps.sandbox = { run: async () => ({ ...REPORT, lockfiles: [{ path: 'package-lock.json', content: '"resolved": "https://evil.example/x.tgz"' }] }) };
+      await ticked(1);
+      expect(trees[0]!.tree).toHaveLength(1);
+      expect(opened[0]!.body).toContain('The lockfile could not be updated');
+    });
+
     it('does not leave a pull request that could merge on its own without the hold label', async () => {
       env.gh
         .override('POST /repos/acme/app/issues/12/labels', () => new FakeStatus(403, 'no'))

@@ -21,7 +21,7 @@ services:
       - sandbox
 
   # Runs the changes that go to their own pull request (src/sandbox): untrusted code, so it gets no secrets,
-  # no capabilities, no writable image, and no network but the proxy. It exits after each job and starts
+  # no writable image, and no network but the proxy. It exits after each job and starts
   # again with empty tmpfs folders.
   sandbox:
     build:
@@ -37,6 +37,8 @@ services:
       - /work:rw,exec,nosuid,nodev,size=3g,mode=1777
       - /tmp:rw,exec,nosuid,nodev,size=512m,mode=1777
     cap_drop: [ALL]
+    # The server is root to start the repository's code as another user, and to stop it.
+    cap_add: [SETUID, SETGID, KILL]
     security_opt: ["no-new-privileges:true"]
     mem_limit: 5g
     memswap_limit: 5g
@@ -50,7 +52,8 @@ services:
     build:
       context: .
       target: sandbox
-    command: ["node", "dist/sandbox/proxy.js"]
+    command: ["node", "--disable-sigusr1", "dist/sandbox/proxy.js"]
+    user: node
     restart: unless-stopped
     environment:
       SANDBOX_ALLOWED_HOSTS: ${SANDBOX_ALLOWED_HOSTS:-registry.npmjs.org,binaries.prisma.sh}

@@ -16,8 +16,8 @@ export interface SandboxCheck {
 }
 
 /**
- * The answer, one JSON object per line. `lockfiles` always comes before any code of the repository runs,
- * so that code cannot change what the bot commits; `alive` only keeps the connection open.
+ * The answer, one JSON object per line. `lockfiles` always comes before the repository's scripts run, so they
+ * cannot change what the bot commits; `alive` only keeps the connection open.
  */
 export type SandboxEvent =
   | { event: 'alive' }
