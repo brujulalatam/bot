@@ -90,16 +90,16 @@ export class WorkerService implements OnApplicationBootstrap, BeforeApplicationS
   /** Tells the backend this worker is alive (shown by its status endpoint). */
   private async report(): Promise<void> {
     await this.client
-      .workerHeartbeat({
+      .saveWorker({
         worker: this.env.workerId,
         appSlug: this.deps.appSlug,
         model: this.deps.router.mode,
-        ledger: this.deps.ledger ? { network: this.deps.ledger.network, contractId: this.deps.ledger.contractId } : null,
+        ledger: this.deps.ledger?.network ?? 'off',
         concurrency: this.env.LYZARD_CONCURRENCY,
         running: this.worker.running,
         startedAt: this.startedAt,
         version: this.version,
       })
-      .catch((error: unknown) => this.logger.debug({ err: error }, 'could not report to the worker registry'));
+      .catch((error: unknown) => this.logger.warn({ err: error }, 'could not report to the worker registry'));
   }
 }

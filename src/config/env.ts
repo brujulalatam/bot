@@ -29,7 +29,7 @@ const LlmEnvSchema = z.object({
 const ServerEnvSchema = LlmEnvSchema.extend({
   /** Base URL of the backend API the worker pulls jobs from and keeps its data in. */
   BACKEND_URL: requiredString('missing: the backend API, e.g. http://127.0.0.1:5050'),
-  /** Shared secret of the bot API (`/v1/bot/*`), the same value as the backend's BOT_API_KEY. */
+  /** Shared secret of the bot API (`/api/v2/bot/*`), the same value as the backend's BOT_API_KEY. */
   BOT_API_KEY: requiredString('missing: the same value as the backend\'s BOT_API_KEY'),
   /** Names this worker in job leases; defaults to the host name and process id. */
   BOT_WORKER_ID: optionalString,

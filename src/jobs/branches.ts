@@ -29,7 +29,7 @@ const MAX_SWEEP_REPOSITORIES = 300;
 
 /**
  * Per-repository "at most once per interval" marks. The worker keeps them in the backend
- * (`/v1/bot/throttles`), so a restart or a second worker does not sweep again the same day.
+ * (`/api/v2/bot/throttles`), so a restart or a second worker does not sweep again the same day.
  */
 export interface ThrottleStore {
   /** Takes the mark when the last one is older than `intervalMs` (or there is none); false otherwise. */

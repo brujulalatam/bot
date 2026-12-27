@@ -1,3 +1,4 @@
+import { z } from 'zod';
 import type { Logger } from '@/core/logger';
 import type { EnqueueRequest, EnqueueResult, LeasedJob, WorkerInfo } from '@/backend/types';
 import type { DailySpend } from '@/core/budget';
@@ -20,7 +21,10 @@ export interface BackendClientOptions {
   retryDelayMs?: number;
 }
 
-/** The backend answered with an error status. `code` is its `{ "error": "<code>" }`. */
+/** Where the bot's side of the API is. */
+const API_PATH = '/api/v2/bot';
+
+/** The backend refused, or what came back is not its form. `code` says why, `http_<status>` when nothing does. */
 export class BackendError extends Error {
   constructor(
     readonly status: number,
@@ -40,21 +44,27 @@ export class BackendError extends Error {
 interface RequestOptions {
   body?: unknown;
   timeoutMs?: number;
-  /** Status codes returned to the caller instead of thrown. */
-  accept?: number[];
+  /** Codes of the refusals returned to the caller instead of thrown. */
+  accept?: string[];
   /** Retry network failures and 5xx/429 answers (default true). */
   retry?: boolean;
   signal?: AbortSignal;
 }
 
-interface Answer<T> {
-  status: number;
-  data: T;
-}
+/** Every answer of the API comes in this form; the bot decides by `code` and works with `data`. */
+const AnswerSchema = z.object({ code: z.string(), data: z.unknown() });
+type Answer<T> = { code: string; data: T };
 
 const DEFAULT_TIMEOUT_MS = 30_000;
-/** The backend holds `jobs/next` open up to this long when there is no work. */
+/** The backend holds `jobs/leases` open up to this long when there is no work. */
 export const MAX_WAIT_MS = 25_000;
+
+/** The answer in a response, or null when something in between (a proxy, an error page) answered instead. */
+async function readAnswer(response: Response): Promise<Answer<unknown> | null> {
+  const text = await response.text();
+  const body = await Promise.resolve(text).then((raw) => JSON.parse(raw) as unknown).catch(() => null);
+  return AnswerSchema.safeParse(body).data ?? null;
+}
 
 const sleep = (ms: number, signal?: AbortSignal) =>
   new Promise<void>((resolve) => {
@@ -89,122 +99,119 @@ export class BackendClient {
   /** Leases the next job, waiting up to `waitMs` for one. Null when there was none. */
   async nextJob(worker: string, waitMs: number, signal?: AbortSignal): Promise<LeasedJob | null> {
     const wait = Math.max(0, Math.min(MAX_WAIT_MS, waitMs));
-    const answer = await this.request<{ job: LeasedJob } | null>('POST', '/v1/bot/jobs/next', {
+    const { data } = await this.request<{ job: LeasedJob | null }>('POST', '/jobs/leases', {
       body: { worker, waitMs: wait },
       timeoutMs: wait + 15_000,
-      accept: [204],
       retry: false,
       ...(signal ? { signal } : {}),
     });
-    return answer.status === 204 || !answer.data ? null : answer.data.job;
+    return data.job;
   }
 
   /** Extends the lease. False when the lease was lost (it expired and the job went back to the queue). */
-  async heartbeat(id: string, leaseToken: string): Promise<boolean> {
-    const answer = await this.request('POST', `/v1/bot/jobs/${encodeURIComponent(id)}/heartbeat`, { body: { leaseToken }, accept: [409] });
-    return answer.status !== 409;
+  heartbeat(id: string, leaseToken: string): Promise<boolean> {
+    return this.held(id, 'heartbeats', { leaseToken });
   }
 
-  async complete(id: string, leaseToken: string): Promise<boolean> {
-    const answer = await this.request('POST', `/v1/bot/jobs/${encodeURIComponent(id)}/complete`, { body: { leaseToken }, accept: [409] });
-    return answer.status !== 409;
+  complete(id: string, leaseToken: string): Promise<boolean> {
+    return this.held(id, 'completion', { leaseToken });
   }
 
   /** Reports a failure: with `retry` the backend queues the job again with a backoff, else dead-letters it. */
-  async fail(id: string, leaseToken: string, error: string, retry: boolean): Promise<boolean> {
-    const answer = await this.request('POST', `/v1/bot/jobs/${encodeURIComponent(id)}/fail`, {
-      body: { leaseToken, error: error.slice(0, 2000), retry },
-      accept: [409],
-    });
-    return answer.status !== 409;
+  fail(id: string, leaseToken: string, error: string, retry: boolean): Promise<boolean> {
+    return this.held(id, 'failure', { leaseToken, error: error.slice(0, 2000), retry });
   }
 
   async enqueue(job: EnqueueRequest & { dedupeKey?: string }): Promise<EnqueueResult> {
     // Without a dedupe key a retried POST the backend already applied would queue the job twice.
-    return (await this.request<EnqueueResult>('POST', '/v1/bot/jobs', { body: job, retry: job.dedupeKey !== undefined })).data;
+    return (await this.request<EnqueueResult>('POST', '/jobs', { body: job, retry: job.dedupeKey !== undefined })).data;
+  }
+
+  /** Says something about a job this worker holds. False when it no longer does. */
+  private async held(id: string, what: string, body: object): Promise<boolean> {
+    const { code } = await this.request('POST', `/jobs/${encodeURIComponent(id)}/${what}`, { body, accept: ['lease_lost'] });
+    return code !== 'lease_lost';
   }
 
   // Installations.
 
   /** The installations an admin approved; Lyzard does nothing in any other one. */
   async enabledInstallations(): Promise<ReadonlySet<number>> {
-    return new Set((await this.request<{ enabled: number[] }>('GET', '/v1/bot/installations')).data.enabled);
+    return new Set((await this.request<{ enabled: number[] }>('GET', '/installations')).data.enabled);
   }
 
   // People.
 
   /** The GitHub token of a person who signed in to the dashboard, or null when there is none to use. */
   async userToken(userId: number): Promise<string | null> {
-    // Not retried: renewing spends a one-time token. A backend without the route answers 404 too.
-    const answer = await this.request<{ token: string }>('POST', `/v1/bot/users/${userId}/token`, { body: {}, accept: [404], retry: false });
-    return answer.status === 404 ? null : answer.data.token;
+    // Not retried: renewing spends a one-time token.
+    const { data } = await this.request<{ token: string } | null>('POST', `/people/${userId}/tokens`, { accept: ['user_token_not_found'], retry: false });
+    return data?.token ?? null;
   }
 
   // Project reports.
 
   async getReport(id: string): Promise<ProjectReport | null> {
-    const answer = await this.request<{ report: ProjectReport }>('GET', `/v1/bot/reports/${encodeURIComponent(id)}`, { accept: [404] });
-    return answer.status === 404 ? null : answer.data.report;
+    return (await this.request<ProjectReport | null>('GET', `/reports/${encodeURIComponent(id)}`, { accept: ['report_not_found'] })).data;
   }
 
   async saveReport(report: ProjectReport, ledgerKey?: string): Promise<void> {
-    await this.request('PUT', `/v1/bot/reports/${encodeURIComponent(report.id)}`, {
-      body: { report, ...(ledgerKey ? { ledgerKey } : {}) },
-    });
+    await this.request('PUT', `/reports/${encodeURIComponent(report.id)}`, { body: { report, ...(ledgerKey ? { ledgerKey } : {}) } });
   }
 
   // Report fixes.
 
   async getFix(id: string): Promise<{ fix: ReportFix; report: ProjectReport } | null> {
-    const answer = await this.request<{ fix: ReportFix; report: ProjectReport }>('GET', `/v1/bot/fixes/${encodeURIComponent(id)}`, { accept: [404] });
-    return answer.status === 404 ? null : answer.data;
+    const accept = ['fix_not_found', 'report_not_found'];
+    return (await this.request<{ fix: ReportFix; report: ProjectReport } | null>('GET', `/fixes/${encodeURIComponent(id)}`, { accept })).data;
   }
 
   async saveFix(fix: ReportFix): Promise<void> {
-    await this.request('PUT', `/v1/bot/fixes/${encodeURIComponent(fix.id)}`, { body: { fix } });
+    await this.request('PUT', `/fixes/${encodeURIComponent(fix.id)}`, { body: { fix } });
   }
 
   // Routing memory.
 
   async getRouting(scope: string): Promise<StoredScope> {
-    return (await this.request<StoredScope>('GET', `/v1/bot/routing?scope=${encodeURIComponent(scope)}`)).data;
+    return (await this.request<StoredScope>('GET', `/routing?scope=${encodeURIComponent(scope)}`)).data;
   }
 
+  /** False when another worker saved a newer version first. */
   async putRouting(scope: string, stats: ScopeStats, revision: number): Promise<boolean> {
-    const answer = await this.request('PUT', '/v1/bot/routing', { body: { scope, stats, revision }, accept: [409] });
-    return answer.status !== 409;
+    const { code } = await this.request('PUT', '/routing', { body: { scope, stats, revision }, accept: ['revision_mismatch'] });
+    return code !== 'revision_mismatch';
   }
 
   // Spend.
 
   async getSpend(): Promise<DailySpend> {
-    return (await this.request<DailySpend>('GET', '/v1/bot/spend')).data;
+    return (await this.request<DailySpend>('GET', '/spend')).data;
   }
 
   async addSpend(usd: number): Promise<DailySpend> {
     // Not idempotent: a retry after a lost answer would count the spend twice.
-    return (await this.request<DailySpend>('POST', '/v1/bot/spend', { body: { usd }, retry: false })).data;
+    return (await this.request<DailySpend>('POST', '/spend', { body: { usd }, retry: false })).data;
   }
 
   // Throttles.
 
   async claimThrottle(key: string, intervalMs: number): Promise<boolean> {
     // Not idempotent: a retry after a lost answer would find its own claim and report it as taken.
-    return (await this.request<{ claimed: boolean }>('POST', '/v1/bot/throttles/claim', { body: { key, intervalMs }, retry: false })).data.claimed;
+    return (await this.request<{ claimed: boolean }>('POST', '/throttles/claims', { body: { key, intervalMs }, retry: false })).data.claimed;
   }
 
   async releaseThrottle(key: string): Promise<void> {
-    await this.request('POST', '/v1/bot/throttles/release', { body: { key } });
+    await this.request('POST', '/throttles/releases', { body: { key } });
   }
 
   // Pull request statuses and the worker registry.
 
   async putPullStatus(status: PullStatus): Promise<void> {
-    await this.request('PUT', '/v1/bot/pulls/status', { body: status });
+    await this.request('PUT', '/pulls/status', { body: status });
   }
 
-  async workerHeartbeat(info: WorkerInfo): Promise<void> {
-    await this.request('POST', '/v1/bot/workers/heartbeat', { body: info, retry: false });
+  async saveWorker(info: WorkerInfo): Promise<void> {
+    await this.request('PUT', '/workers', { body: info, retry: false });
   }
 
   private async request<T = unknown>(method: string, path: string, options: RequestOptions = {}): Promise<Answer<T>> {
@@ -224,7 +231,7 @@ export class BackendClient {
   private async once<T>(method: string, path: string, options: RequestOptions): Promise<Answer<T>> {
     const timeout = AbortSignal.timeout(options.timeoutMs ?? DEFAULT_TIMEOUT_MS);
     const signal = options.signal ? AbortSignal.any([timeout, options.signal]) : timeout;
-    const response = await this.fetch(`${this.baseUrl}${path}`, {
+    const response = await this.fetch(`${this.baseUrl}${API_PATH}${path}`, {
       method,
       headers: {
         authorization: `Bearer ${this.options.apiKey}`,
@@ -234,20 +241,12 @@ export class BackendClient {
       ...(options.body === undefined ? {} : { body: JSON.stringify(options.body) }),
       signal,
     });
-    const text = await response.text();
-    let data: unknown = null;
-    if (text) {
-      try {
-        data = JSON.parse(text);
-      } catch {
-        data = null;
-      }
-    }
-    if (response.ok || options.accept?.includes(response.status)) {
+    const answer = await readAnswer(response);
+    if (answer && (response.ok || options.accept?.includes(answer.code))) {
       this.lastContactAt = Date.now();
-      return { status: response.status, data: data as T };
+      return answer as Answer<T>;
     }
-    const code = typeof (data as { error?: unknown } | null)?.error === 'string' ? (data as { error: string }).error : `http-${response.status}`;
+    const code = answer?.code ?? `http_${response.status}`;
     throw new BackendError(response.status, code, `backend answered ${response.status} (${code}) to ${method} ${path.split('?')[0]}`);
   }
 }

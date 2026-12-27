@@ -10,7 +10,7 @@ import type { RoutingStore, ScopeStats, StoredScope } from '@/routing/memory';
 
 // Every store of the worker, kept by the backend through the bot API.
 
-/** Puts follow-up work on the backend's queue (`POST /v1/bot/jobs`). */
+/** Puts follow-up work on the backend's queue (`POST /api/v2/bot/jobs`). */
 export interface JobEnqueuer {
   enqueue(job: EnqueueRequest): Promise<void>;
 }

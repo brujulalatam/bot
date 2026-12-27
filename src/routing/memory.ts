@@ -26,7 +26,7 @@ export interface StoredScope {
 }
 
 /**
- * Where the memory lives. The worker uses the backend (`/v1/bot/routing`), which also keeps the number
+ * Where the memory lives. The worker uses the backend (`/api/v2/bot/routing`), which also keeps the number
  * of scopes bounded; `MemoryRoutingStore` serves local runs and tests.
  */
 export interface RoutingStore {

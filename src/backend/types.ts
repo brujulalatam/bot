@@ -1,6 +1,6 @@
 /**
- * Wire types of the bot API (`/v1/bot/*` on the backend). The backend's `docs/bot-api.md` is the
- * contract; keep both in step.
+ * Wire types of the bot's side of the API (`/api/v2/bot/*` on the backend). The backend documents every
+ * address in `/api/docs` and the rules of the queue in `docs/bot-api.md`; keep these in step.
  */
 
 /** A job the worker holds a lease on. */
@@ -11,7 +11,7 @@ export interface LeasedJob {
   /** Attempts so far, this one included. */
   attempts: number;
   maxAttempts: number;
-  /** Proves the lease on heartbeat, complete and fail. A job leased again gets a new token. */
+  /** Proves the lease in every call about the job. A job leased again gets a new token. */
   leaseToken: string;
   leaseExpiresAt: string;
   serialKey: string | null;
@@ -43,7 +43,8 @@ export interface WorkerInfo {
   worker: string;
   appSlug: string;
   model: string;
-  ledger: { network: string; contractId: string | null } | null;
+  /** The Stellar network it records on, or `off`. */
+  ledger: string;
   concurrency: number;
   running: number;
   startedAt: string;

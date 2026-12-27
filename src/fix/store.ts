@@ -101,7 +101,7 @@ export interface ReportFix {
   choice?: FixChoice | null;
 }
 
-/** Where fixes are kept: the backend (`/v1/bot/fixes`) for the worker, memory for tests. */
+/** Where fixes are kept: the backend (`/api/v2/bot/fixes`) for the worker, memory for tests. */
 export interface FixStore {
   /** The fix and the report it fixes. */
   get(id: string): Promise<{ fix: ReportFix; report: ProjectReport } | null>;
