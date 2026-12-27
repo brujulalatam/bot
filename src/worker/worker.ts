@@ -15,7 +15,7 @@ export interface WorkerOptions {
   worker: string;
   /** Jobs run at the same time (the backend keeps jobs of one pull request sequential). */
   concurrency: number;
-  /** How long one `jobs/next` call waits for work. */
+  /** How long one `jobs/leases` call waits for work. */
   waitMs: number;
   /** How often a running job's lease is extended. Must be well below the backend's lease (2 minutes). */
   heartbeatMs: number;

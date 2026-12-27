@@ -7,7 +7,7 @@ reviews whole projects on request.
 This repository is the **worker**: a NestJS application context with no HTTP server and no database.
 GitHub sends webhooks to the Brújula backend ([brujulalatam/backend](https://github.com/brujulalatam/backend),
 `POST /v1/github/webhooks`), which stores each delivery and queues it in Postgres. The bot pulls jobs
-from the backend's bot API (`/v1/bot/*`, documented in the backend's `docs/bot-api.md`), does the work
+from the backend's bot API (`/api/v2/bot/*`, documented in the backend's `docs/bot-api.md`), does the work
 with GitHub, Claude and Stellar, and writes every result back there: project reports, routing memory,
 the daily spend, pull request statuses. The dashboard ([brujulalatam/dashboard](https://github.com/brujulalatam/dashboard))
 reads them through the backend.

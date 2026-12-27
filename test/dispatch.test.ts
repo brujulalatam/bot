@@ -292,8 +292,8 @@ describe('isTransient', () => {
     expect(isTransient(requestError(429))).toBe(true);
     expect(isTransient(requestError(403, 'API rate limit exceeded'))).toBe(true);
     expect(isTransient(requestError(404))).toBe(false);
-    expect(isTransient(new BackendError(503, 'http-503', 'down'))).toBe(true);
-    expect(isTransient(new BackendError(400, 'invalid', 'bad'))).toBe(false);
+    expect(isTransient(new BackendError(503, 'http_503', 'down'))).toBe(true);
+    expect(isTransient(new BackendError(400, 'invalid_request', 'bad'))).toBe(false);
     expect(isTransient(new Anthropic.InternalServerError(529, undefined, 'Overloaded', new Headers()))).toBe(true);
     expect(isTransient(new Anthropic.AuthenticationError(401, undefined, 'bad key', new Headers()))).toBe(false);
     expect(isTransient(Object.assign(new Error('socket hang up'), { code: 'ECONNRESET' }))).toBe(true);

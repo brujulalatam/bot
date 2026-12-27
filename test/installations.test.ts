@@ -38,9 +38,9 @@ describe('sweeps', () => {
 
   it('touch nothing when the backend cannot say which ones are enabled', async () => {
     const { app, listed } = fakeApp();
-    const fetchImpl = (async () => new Response('{"error":"not-found"}', { status: 404 })) as unknown as typeof fetch;
+    const fetchImpl = (async () => new Response(JSON.stringify({ status: 404, message: 'No', code: 'route_not_found', data: null }), { status: 404 })) as unknown as typeof fetch;
     const backend = new BackendClient({ baseUrl: 'http://backend.test', apiKey: 'k', logger, fetch: fetchImpl });
-    await expect(ensureReviewLabels(app, backend, logger)).rejects.toThrow('not-found');
+    await expect(ensureReviewLabels(app, backend, logger)).rejects.toThrow('route_not_found');
     expect(listed).toEqual([]);
   });
 });

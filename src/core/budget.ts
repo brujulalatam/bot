@@ -8,7 +8,7 @@ export interface DailySpend {
 }
 
 /**
- * Where the day's spending is kept. The worker uses the backend (`/v1/bot/spend`), so every worker
+ * Where the day's spending is kept. The worker uses the backend (`/api/v2/bot/spend`), so every worker
  * and every restart share one total; `MemorySpendStore` serves local runs and tests.
  */
 export interface SpendStore {

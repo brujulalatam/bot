@@ -33,7 +33,7 @@ export interface ProjectReport {
   anchor: AnchorInfo | null;
 }
 
-/** Where reports are kept: the backend (`/v1/bot/reports`) for the worker, memory for tests. */
+/** Where reports are kept: the backend (`/api/v2/bot/reports`) for the worker, memory for tests. */
 export interface ProjectReportStore {
   get(id: string): Promise<ProjectReport | null>;
   /**

@@ -3,7 +3,7 @@
 The Lyzard worker (TypeScript, NestJS 12, Node 22.12+): reviews pull requests and whole projects with Claude
 for the Lyzard GitHub App. It has **no HTTP server and no database**. GitHub sends webhooks to the Brújula backend
 (`brujulalatam/backend`, `@brujula/code-review`), which queues them in Postgres; this worker leases jobs over the
-backend's bot API (`/v1/bot/*`, see the backend's `docs/bot-api.md`) and writes every result back there. See
+backend's bot API (`/api/v2/bot/*`, see the backend's `docs/bot-api.md`) and writes every result back there. See
 README.md for features and setup.
 
 ## Layout
@@ -13,9 +13,10 @@ README.md for features and setup.
   (octokit `App`), `ledger`, `llm` (Claude client, budget, model router) and `worker`.
 - `src/worker/` — `JobWorker` (long poll, lease heartbeats, retries, graceful stop), `WorkerService` (startup,
   worker registry heartbeat) and `HealthBeacon` (heartbeat file for `src/healthcheck.ts`).
-- `src/backend/` — `BackendClient` for `/v1/bot/*` (bearer `BOT_API_KEY`, retries on network errors, 5xx and 429)
-  and the backend-backed stores: project reports, report fixes, routing memory, daily spend, throttles, pull request statuses,
-  and the job enqueuer with per-delivery dedupe keys.
+- `src/backend/` — `BackendClient` for `/api/v2/bot/*` (bearer `BOT_API_KEY`, retries on network errors, 5xx and
+  429; every answer is `{ status, message, code, data }`, and the client decides by `code`, never by the status or
+  the message) and the backend-backed stores: project reports, report fixes, routing memory, daily spend, throttles,
+  pull request statuses, and the job enqueuer with per-delivery dedupe keys.
 - `src/app/` — dependency bag (`deps.ts`), webhook handlers (`handlers.ts`: a delivery becomes per-PR jobs) and
   the job dispatcher (`dispatch.ts`: job type → job function, transient-error classification).
 - `src/jobs/` — the job catalog (`catalog.ts`: types, payload schemas, serial and coalesce keys) and the jobs:
