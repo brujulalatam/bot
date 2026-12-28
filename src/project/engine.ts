@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto';
-import { defuseTags, numberLines, promptAttribute, restoreAttribute } from '@/core/text';
+import { defuseTags, numberLines, promptAttribute, restoreAttribute, restoreFinding } from '@/core/text';
 import type { ContextDoc } from '@/github/repo-context';
 import { LANGUAGE_NAMES, type Language, SEVERITY_RANK, type Severity } from '@/i18n/messages';
 import { type LlmClient, LlmInvalidOutputError, LlmRefusalError, LlmTruncatedError, type ModelChoice, type Usage } from '@/llm/client';
@@ -163,20 +163,23 @@ export interface NormalizedFindings {
 }
 
 /** Keeps findings that point at real lines of files Claude read, ranked by severity. */
-export function normalizeFindings(raw: RawProjectFinding[], lineCounts: Map<string, number>, max: number): NormalizedFindings {
+export function normalizeFindings(raw: RawProjectFinding[], contents: Map<string, string>, max: number): NormalizedFindings {
   const findings: ProjectFinding[] = [];
   const seen = new Set<string>();
   let stray = 0;
   for (const returned of raw) {
     // Paths reach the model escaped; undo that before matching them to real files.
-    const item = { ...returned, path: restoreAttribute(returned.path) };
-    const lines = lineCounts.get(item.path);
-    const first = Math.trunc(Math.min(item.start_line, item.end_line));
-    const last = Math.trunc(Math.max(item.start_line, item.end_line));
-    if (lines === undefined || first > lines || last < 1) {
+    const path = restoreAttribute(returned.path);
+    const content = contents.get(path);
+    const lines = content?.split('\n').length ?? 0;
+    const first = Math.trunc(Math.min(returned.start_line, returned.end_line));
+    const last = Math.trunc(Math.max(returned.start_line, returned.end_line));
+    if (content === undefined || first > lines || last < 1) {
       stray += 1;
       continue;
     }
+    const item = restoreFinding({ ...returned, path }, content);
+    if (!item) continue;
     const startLine = Math.max(1, first);
     const endLine = Math.min(lines, Math.max(startLine, last));
     const id = findingId(item.path, item.title, startLine);
@@ -244,7 +247,7 @@ export async function runProjectReview(
   input: ProjectInput,
   onProgress: (progress: ProjectProgress) => Promise<void> | void = () => undefined,
 ): Promise<ProjectRun> {
-  const lineCounts = new Map(input.files.map((file) => [file.path, file.content.replace(/\r\n/g, '\n').split('\n').length]));
+  const contents = new Map(input.files.map((file) => [file.path, file.content]));
   const totalChars = input.files.reduce((total, file) => total + file.content.length, 0);
   const signals = (files: ProjectFile[], stage: ProjectStage, chars: number): TaskSignals => ({
     task: 'project',
@@ -261,13 +264,13 @@ export async function runProjectReview(
     architecture: output.architecture,
     strengths: output.strengths.slice(0, 5),
     risk: output.risk,
-    findings: normalizeFindings(output.findings, lineCounts, MAX_PROJECT_FINDINGS).findings,
+    findings: normalizeFindings(output.findings, contents, MAX_PROJECT_FINDINGS).findings,
     recommendations: output.recommendations.slice(0, 8),
   });
   const report = (prompt: string, label: string) => (choice: ModelChoice) =>
     llm.structured({ label, model: choice.model, effort: choice.effort, schema: ProjectReportSchema, system: PROJECT_SYSTEM_PROMPT, prompt, maxTokens: PROJECT_MAX_OUTPUT });
   const reportCheck = (output: { data: ProjectReportOutput }) =>
-    strayProblem(output.data.findings.length, normalizeFindings(output.data.findings, lineCounts, Infinity).stray);
+    strayProblem(output.data.findings.length, normalizeFindings(output.data.findings, contents, Infinity).stray);
 
   if (totalChars <= SINGLE_PASS_CHARS) {
     await onProgress({ stage: 'single', part: 1, parts: 1 });
@@ -287,7 +290,7 @@ export async function runProjectReview(
   let lastFailure: unknown = null;
   for (const [index, files] of chunks.entries()) {
     await onProgress({ stage: 'part', part: index + 1, parts: chunks.length });
-    const partLines = new Map(files.map((file) => [file.path, lineCounts.get(file.path)!]));
+    const partContents = new Map(files.map((file) => [file.path, file.content]));
     const prompt = buildPartPrompt(input, files, index + 1, chunks.length);
     const chars = files.reduce((total, file) => total + file.content.length, 0);
     let answer: { result: { data: ProjectPartOutput; usage: Usage }; usage: Usage };
@@ -298,7 +301,7 @@ export async function runProjectReview(
           // Parts run one after another on the same tier: each one reads the shared context from the cache.
           llm.structured({ label: 'project-part', model: choice.model, effort: choice.effort, schema: ProjectPartSchema, system: PROJECT_SYSTEM_PROMPT, ...prompt, maxTokens: PROJECT_MAX_OUTPUT }),
         (output) => output.usage,
-        (output) => strayProblem(output.data.findings.length, normalizeFindings(output.data.findings, partLines, Infinity).stray),
+        (output) => strayProblem(output.data.findings.length, normalizeFindings(output.data.findings, partContents, Infinity).stray),
       );
     } catch (error) {
       if (!isAnswerFailure(error)) throw error;
@@ -310,7 +313,7 @@ export async function runProjectReview(
     }
     const { result, usage } = answer;
     // Only findings that point at this part's files reach the synthesis.
-    const kept = normalizeFindings(result.data.findings, partLines, 25).findings;
+    const kept = normalizeFindings(result.data.findings, partContents, 25).findings;
     outputs.push({
       notes: result.data.notes,
       findings: kept.map((finding) => ({

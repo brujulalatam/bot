@@ -1,7 +1,7 @@
 import { createHash } from 'node:crypto';
 import { restoreEdit, validateEdits } from '@/ci/engine';
 import type { RepoConfig } from '@/config/repo-config';
-import { containsSecret, defuseTags, promptAttribute, restoreAttribute, restoreTags } from '@/core/text';
+import { containsSecret, defuseTags, promptAttribute, restoreAttribute, restoreFinding, restoreTags } from '@/core/text';
 import type { CheckResult, HumanOption, StoredFinding, StoredFix } from '@/dashboard/state';
 import { applyLineFix } from '@/diff/edits';
 import { isRangeCommentable } from '@/diff/patch';
@@ -230,6 +230,11 @@ function normalizeFix(
   return { original, replacement, description: raw.description, ...(edits.length > 0 ? { edits } : {}) };
 }
 
+/** The new version of a file, or what its diff shows of it. */
+function shownText(context: PreparedContext, path: string): string {
+  return context.contents.get(path) ?? [...(context.parsed.get(path)?.newLines.values() ?? [])].join('\n');
+}
+
 /** Text of lines start..end of the new file, from the full content or, failing that, the diff. */
 function originalLines(context: PreparedContext, path: string, start: number, end: number): string | null {
   const content = context.contents.get(path);
@@ -281,12 +286,14 @@ export function normalizeReview(
   const droppedPrevious = new Set<string>();
 
   for (const returned of output.findings) {
-    const raw = { ...returned, path: restoreAttribute(returned.path) };
-    if (!context.included.has(raw.path)) {
+    const path = restoreAttribute(returned.path);
+    if (!context.included.has(path)) {
       strayFindings += 1;
-      if (raw.previous_id) droppedPrevious.add(raw.previous_id);
+      if (returned.previous_id) droppedPrevious.add(returned.previous_id);
       continue;
     }
+    const raw = restoreFinding({ ...returned, path }, shownText(context, path));
+    if (!raw) continue;
     if (!atLeast(raw.severity, input.minSeverity)) continue;
     const first = Math.trunc(raw.start_line);
     const last = Math.trunc(raw.end_line);

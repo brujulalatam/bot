@@ -90,7 +90,7 @@ README.md for features and setup.
 - Configuration is read from the default branch, never from the pull request.
 - Model text posted to GitHub goes through `sanitizeModelText`.
 - Untrusted text placed in a prompt goes through `defuseTags` (content) or `promptAttribute` (paths, names); undo
-  them on what the model returns (`restoreTags`, `restoreAttribute`).
+  them on what the model returns (`restoreTags`, `restoreAttribute`, and `restoreFinding` for what a finding says).
 - Never trust a dashboard state that did not pass `loadDashboard` (signature + on-chain digest), and record on the
   ledger before writing the comment (`saveDashboard`).
 - Auto-merge holds while the review has open findings in `merge.hold_on`.

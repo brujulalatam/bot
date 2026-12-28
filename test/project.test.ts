@@ -193,10 +193,17 @@ describe('project review engine', () => {
   });
 
   it('clamps lines to the file and drops findings outside it', () => {
-    const lines = new Map([['src/index.ts', 3]]);
-    const { findings, stray } = normalizeFindings(report().findings, lines, 10);
+    const contents = new Map([['src/index.ts', 'one\ntwo\nthree']]);
+    const { findings, stray } = normalizeFindings(report().findings, contents, 10);
     expect(findings).toHaveLength(1);
     expect(stray).toBe(1);
+  });
+
+  it('drops findings about the bracket Lyzard writes, which are not a sign of a lost model', () => {
+    const [real] = report().findings;
+    const raw = [{ ...real!, title: 'Typo `‹` instead of `<` breaks the build', explanation: '`Promise‹Thread>` uses U+2039.' }];
+    const { findings, stray } = normalizeFindings(raw, new Map([[real!.path, 'load(): Promise<Thread> {\n}\n']]), 10);
+    expect({ findings, stray }).toEqual({ findings: [], stray: 0 });
   });
 });
 
