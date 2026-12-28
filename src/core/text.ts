@@ -52,6 +52,11 @@ export function restoreTags(text: string): string {
   return text.replace(DEFUSED_TAG, '<$1$2');
 }
 
+/** Whether text names the `‹` that `defuseTags` writes: the character itself, or its code point. */
+export function namesDefusedBracket(text: string): boolean {
+  return /‹|U\+2039|\\u2039/i.test(text);
+}
+
 /** A value placed inside a prompt tag attribute (`path="..."`): no quotes, brackets or line breaks. */
 export function promptAttribute(text: string): string {
   return text.replace(/[&"<>\r\n]/g, (char) => ({ '&': '&amp;', '"': '&quot;', '<': '&lt;', '>': '&gt;' })[char] ?? ' ');
