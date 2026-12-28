@@ -143,23 +143,47 @@ describe('runReview', () => {
     expect(result.findings[0]?.fix).toMatchObject({ original: '<title>Users</title>', replacement: '<title>All users</title>' });
   });
 
-  it('drops findings about the bracket Lyzard writes instead of `<`, and only those', () => {
-    const review = (line: string, title: string, explanation: string) => {
-      const files = [{ path: 'src/threads.ts', previousPath: null, status: 'added' as const, patch: `@@ -0,0 +1,1 @@\n+${line}`, content: `${line}\n` }];
-      const finding = { ...output().findings[0]!, path: 'src/threads.ts', start_line: 1, end_line: 1, title, explanation, fix: null };
-      return normalizeReview(output({ findings: [finding] }), input({ files }), prepareDiffContext(files, 100_000));
-    };
+  describe('findings about the bracket Lyzard writes instead of `<`', () => {
     const code = 'list(): Promise<Page<Thread>>;';
-    for (const [title, explanation] of [
-      ['`‹` instead of `<` in generic types breaks the build', '`Page‹Thread>` cannot be parsed.'],
-      ['Malformed generic breaks compilation', 'The line writes U+2039 where TypeScript needs an angle bracket.'],
-    ] as const) {
-      expect(review(code, title, explanation)).toMatchObject({ findings: [], verdict: 'approve', strayFindings: 0 });
-    }
-    // One that only quotes the code stays, and shows it as the file has it.
-    expect(review(code, 'No page limit in `Page‹Thread>`', 'Every thread is returned.').findings[0]?.title).toBe('No page limit in `Page<Thread>`');
-    // A file that does have the character can be wrong because of it.
-    expect(review('list(): Promise‹Thread>;', '`‹` instead of `<`', 'It does not compile.').findings).toHaveLength(1);
+    const defused = 'list(): Promise<Page‹Thread>>;';
+    type Raw = ReturnType<typeof output>['findings'][number];
+    const review = (line: string, changes: Partial<Raw>, previousFindings: ReviewInput['previousFindings'] = []) => {
+      const files = [{ path: 'src/threads.ts', previousPath: null, status: 'added' as const, patch: `@@ -0,0 +1,1 @@\n+${line}`, content: `${line}\n` }];
+      const finding: Raw = {
+        ...output().findings[0]!,
+        path: 'src/threads.ts',
+        start_line: 1,
+        end_line: 1,
+        category: 'bug',
+        title: '`‹` instead of `<` breaks the build',
+        explanation: 'The line writes U+2039, which TypeScript cannot parse.',
+        fix: { replacement: defused, edits: [], description: 'Write `<`.' },
+        ...changes,
+      };
+      return normalizeReview(output({ findings: [finding] }), input({ files, previousFindings }), prepareDiffContext(files, 100_000));
+    };
+
+    it('drops one whose fix leaves the real code as it is', () => {
+      expect(review(code, {})).toMatchObject({ findings: [], verdict: 'approve', strayFindings: 0 });
+    });
+
+    it('keeps any other finding that names the character, which the code under review can cause', () => {
+      const fix = { replacement: 'list(): Promise<Page<Thread>> | null;', edits: [], description: 'Say it can be missing.' };
+      expect(review(code, { fix }).findings).toHaveLength(1);
+      expect(review(code, { fix: null }).findings).toHaveLength(1);
+      expect(review(code, { category: 'security' }).findings).toHaveLength(1);
+      const evil = 'eval(input); // \\u2039';
+      expect(review(evil, { fix: { replacement: evil, edits: [], description: 'Nothing.' } }).findings).toHaveLength(1);
+      const real = 'list(): Promise‹Thread>;';
+      expect(review(real, { fix: { replacement: real, edits: [], description: 'Write `<`.' } }).findings).toHaveLength(1);
+    });
+
+    it('does not resolve the earlier finding that a dropped one repeats', () => {
+      const [earlier] = review(code, { category: 'security' }).findings;
+      const result = review(code, { previous_id: earlier!.id }, [earlier!]);
+      expect(result.resolvedIds).toEqual([]);
+      expect(result.findings.map((finding) => finding.id)).toEqual([earlier!.id]);
+    });
   });
 
   it('matches paths the model copies back in their escaped form', () => {

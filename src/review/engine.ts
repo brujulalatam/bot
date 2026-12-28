@@ -1,7 +1,7 @@
 import { createHash } from 'node:crypto';
 import { restoreEdit, validateEdits } from '@/ci/engine';
 import type { RepoConfig } from '@/config/repo-config';
-import { containsSecret, defuseTags, promptAttribute, restoreAttribute, restoreFinding, restoreTags } from '@/core/text';
+import { containsSecret, defuseTags, namesDefusedBracket, promptAttribute, restoreAttribute, restoreTags } from '@/core/text';
 import type { CheckResult, HumanOption, StoredFinding, StoredFix } from '@/dashboard/state';
 import { applyLineFix } from '@/diff/edits';
 import { isRangeCommentable } from '@/diff/patch';
@@ -235,6 +235,19 @@ function shownText(context: PreparedContext, path: string): string {
   return context.contents.get(path) ?? [...(context.parsed.get(path)?.newLines.values() ?? [])].join('\n');
 }
 
+/**
+ * Whether a finding is about the `‹` that `defuseTags` writes and not about the code: `Promise<Thread>`
+ * reaches the model as `Promise‹Thread>`, which looks like a syntax error. Naming the character is not
+ * enough, because the code under review can make a real finding do that. The lines it cites must hold a
+ * tag Lyzard rewrote, the file must not name the character, and the fix must leave the code as it is.
+ */
+function blamesDefusedTag(context: PreparedContext, raw: ReviewOutput['findings'][number], startLine: number, endLine: number): boolean {
+  if (raw.category === 'security' || !raw.fix || !namesDefusedBracket(restoreTags(`${raw.title}\n${raw.explanation}`))) return false;
+  const original = originalLines(context, raw.path, startLine, endLine);
+  if (original === null || defuseTags(original) === original || namesDefusedBracket(shownText(context, raw.path))) return false;
+  return restoreTags(raw.fix.replacement) === original && raw.fix.edits.map(restoreEdit).every((edit) => edit.find === edit.replace);
+}
+
 /** Text of lines start..end of the new file, from the full content or, failing that, the diff. */
 function originalLines(context: PreparedContext, path: string, start: number, end: number): string | null {
   const content = context.contents.get(path);
@@ -286,20 +299,22 @@ export function normalizeReview(
   const droppedPrevious = new Set<string>();
 
   for (const returned of output.findings) {
-    const path = restoreAttribute(returned.path);
-    if (!context.included.has(path)) {
+    const raw = { ...returned, path: restoreAttribute(returned.path) };
+    if (!context.included.has(raw.path)) {
       strayFindings += 1;
-      if (returned.previous_id) droppedPrevious.add(returned.previous_id);
+      if (raw.previous_id) droppedPrevious.add(raw.previous_id);
       continue;
     }
-    const raw = restoreFinding({ ...returned, path }, shownText(context, path));
-    if (!raw) continue;
     if (!atLeast(raw.severity, input.minSeverity)) continue;
     const first = Math.trunc(raw.start_line);
     const last = Math.trunc(raw.end_line);
     const startLine = Math.max(1, Math.min(first, last));
     const endLine = Math.max(startLine, first, last);
     const parsed = context.parsed.get(raw.path)!;
+    if (blamesDefusedTag(context, raw, startLine, endLine)) {
+      if (raw.previous_id) droppedPrevious.add(raw.previous_id);
+      continue;
+    }
 
     const previous = raw.previous_id ? previousById.get(raw.previous_id) : undefined;
     let id = previous?.id ?? findingId(raw.path, raw.title, startLine, input.headSha);

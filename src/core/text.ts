@@ -52,17 +52,9 @@ export function restoreTags(text: string): string {
   return text.replace(DEFUSED_TAG, '<$1$2');
 }
 
-/**
- * Undoes `defuseTags` in what a finding says about a file, or returns null when the finding is about
- * the `‹` itself: `Promise<Thread>` reaches the model as `Promise‹Thread>`, which looks like a syntax
- * error that breaks the build. A file that does have that character keeps its findings as they are.
- */
-export function restoreFinding<T extends { title: string; explanation: string }>(finding: T, source: string): T | null {
-  if (source.includes('‹')) return finding;
-  const title = restoreTags(finding.title);
-  const explanation = restoreTags(finding.explanation);
-  if (/‹|U\+2039|\\u2039/i.test(`${title}\n${explanation}`)) return null;
-  return { ...finding, title, explanation };
+/** Whether text names the `‹` that `defuseTags` writes: the character itself, or its code point. */
+export function namesDefusedBracket(text: string): boolean {
+  return /‹|U\+2039|\\u2039/i.test(text);
 }
 
 /** A value placed inside a prompt tag attribute (`path="..."`): no quotes, brackets or line breaks. */
